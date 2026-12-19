@@ -35,14 +35,18 @@ class Provedor:
     rpm: int = 10
     rpd: int = 1000
     tpd: int = 0  # 0 = sem limite conhecido
+    tpm: int = 0  # tokens por minuto (0 = sem limite conhecido)
+    chave_valor: str | None = None
+    extra: dict = field(default_factory=dict)
     niveis: tuple = ("rapida", "profunda")
     json_mode: bool = True
     _janela: deque = field(default_factory=deque, repr=False)
+    _janela_tok: deque = field(default_factory=deque, repr=False)
     _pausa_ate: float = 0.0
 
     @property
     def chave(self) -> str | None:
-        return os.environ.get(self.chave_env) or None
+        return self.chave_valor or os.environ.get(self.chave_env) or None
 
 
 def _hoje() -> str:
@@ -94,6 +98,12 @@ class Roteador:
             p._janela.popleft()
         if len(p._janela) >= p.rpm:
             return 60 - (agora - p._janela[0]) + 0.05
+        if p.tpm:
+            while p._janela_tok and agora - p._janela_tok[0][0] > 60:
+                p._janela_tok.popleft()
+            usados = sum(t for _, t in p._janela_tok)
+            if usados + tokens_est > p.tpm and p._janela_tok:
+                return 60 - (agora - p._janela_tok[0][0]) + 0.05
         return 0.0
 
     def resumo(self) -> str:
@@ -122,6 +132,7 @@ class Roteador:
                 espera, _, p = esperas[0]
                 if espera == 0:
                     p._janela.append(time.monotonic())
+                    p._janela_tok.append((time.monotonic(), tokens_est))
             if espera > 0:
                 if time.monotonic() - inicio + espera > espera_max:
                     raise SemCota(f"espera longa demais ({espera:.0f}s)")
@@ -144,6 +155,7 @@ class Roteador:
                  "temperature": temperatura}
         if p.json_mode:
             corpo["response_format"] = {"type": "json_object"}
+        corpo.update(p.extra)
         r = await self.cliente.post(p.url, json=corpo,
                                     headers={"Authorization": f"Bearer {p.chave}"})
         r.raise_for_status()
@@ -185,12 +197,19 @@ def extrair_json(texto: str) -> dict:
 
 
 def de_config(cfg: dict, pasta_dados: Path) -> Roteador:
+    """Cria o roteador. Cada provedor aceita várias chaves: VAR, VAR_2, VAR_3... (até 9).
+    Atenção: chaves da MESMA conta costumam dividir a mesma cota."""
     provs = []
     for nome, c in cfg.items():
         if not c.get("ativo", True):
             continue
-        provs.append(Provedor(nome=nome, url=c["url"], chave_env=c["chave_env"], modelo=c["modelo"],
-                              rpm=c.get("rpm", 10), rpd=c.get("rpd", 1000), tpd=c.get("tpd", 0),
-                              niveis=tuple(c.get("niveis", ["rapida", "profunda"])),
-                              json_mode=c.get("json_mode", True)))
+        chaves = [os.environ.get(c["chave_env"])] + [os.environ.get(f"{c['chave_env']}_{i}") for i in range(2, 10)]
+        chaves = [k.strip() for k in chaves if k and k.strip()]
+        for i, k in enumerate(chaves, 1):
+            provs.append(Provedor(nome=nome if i == 1 else f"{nome}_{i}", url=c["url"], chave_env=c["chave_env"],
+                                  modelo=c["modelo"], rpm=c.get("rpm", 10), rpd=c.get("rpd", 1000),
+                                  tpd=c.get("tpd", 0), tpm=c.get("tpm", 0),
+                                  niveis=tuple(c.get("niveis", ["rapida", "profunda"])),
+                                  json_mode=c.get("json_mode", True), chave_valor=k,
+                                  extra=dict(c.get("extra") or {})))
     return Roteador(provs, pasta_dados / "uso_llm.json")

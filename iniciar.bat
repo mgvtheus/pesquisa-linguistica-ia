@@ -6,7 +6,7 @@ if not exist .venv (
   echo Primeira vez: instalando tudo...
   call instalar.bat || exit /b 1
 )
-findstr /r "API_KEY=." .env >nul 2>nul || (
+findstr /r "API_KEY.*=." .env chaves.txt >nul 2>nul || (
   echo.
   echo Nenhuma chave de IA no arquivo .env ainda. Abrindo o arquivo para voce colar as chaves...
   echo Salve, feche o Bloco de Notas e abra o iniciar.bat de novo.

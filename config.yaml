@@ -12,8 +12,8 @@ ponte:
 
 operador: ""            # SEU nome no Minecraft. Só você pode usar !pausar e !continuar no chat.
 raio_audicao: 24        # blocos: quem está mais longe não ouve
-intervalo_segundos: 45  # se nada acontecer, cada agente decide de novo a cada N segundos
-intervalo_minimo_segundos: 15  # nunca decide mais rápido que isso (economiza cota)
+intervalo_segundos: 60  # se nada acontecer, cada agente decide de novo a cada N segundos
+intervalo_minimo_segundos: 30  # nunca decide mais rápido que isso (economiza cota)
 pasta_dados: dados
 painel_porta: 8770
 reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "profunda")
@@ -39,13 +39,15 @@ provedores:
     modelo: gemini-flash-latest
     rpm: 10
     rpd: 900
-  groq:
+  groq:   # plano gratuito (dez/2026): 10 req/min, 100 req/dia, 8 mil tokens/min, 200 mil tokens/dia POR CONTA
     url: https://api.groq.com/openai/v1/chat/completions
-    chave_env: GROQ_API_KEY
+    chave_env: GROQ_API_KEY     # mais chaves: GROQ_API_KEY_2, GROQ_API_KEY_3...
     modelo: openai/gpt-oss-120b
-    rpm: 25
-    rpd: 950
+    rpm: 9
+    rpd: 95
+    tpm: 7500
     tpd: 190000
+    extra: {reasoning_effort: low}   # gasta menos tokens "pensando"
   mistral:
     url: https://api.mistral.ai/v1/chat/completions
     chave_env: MISTRAL_API_KEY

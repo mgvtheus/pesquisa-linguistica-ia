@@ -24,6 +24,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 
 def carregar_cfg(caminho: str | None) -> dict:
     load_dotenv(RAIZ / ".env")
+    load_dotenv(RAIZ / "chaves.txt")  # alternativa ao .env (mesmo formato)
     with open(caminho or RAIZ / "config.yaml", encoding="utf-8-sig") as f:
         return yaml.safe_load(f)
 
@@ -108,7 +109,7 @@ def main(argv=None):
 
     if a.cmd in ("uso", "modelos", "testar-llm"):
         if not llm.provedores:
-            print("Nenhuma chave de API encontrada. Copie chaves_exemplo.txt para .env e preencha.")
+            print("Nenhuma chave de API encontrada. Cole suas chaves no arquivo chaves.txt (ou .env).")
             return
         asyncio.run(_llm())
         return
@@ -117,7 +118,7 @@ def main(argv=None):
         from .mundo import Mundo
         asyncio.run(llm.fechar())
         if not llm.provedores:
-            print("Nenhuma chave de API encontrada. Copie chaves_exemplo.txt para .env e preencha.")
+            print("Nenhuma chave de API encontrada. Cole suas chaves no arquivo chaves.txt (ou .env).")
             return
         m = Mundo(cfg, RAIZ)
         if not a.sem_navegador:

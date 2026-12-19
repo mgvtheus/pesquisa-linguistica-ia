@@ -6,3 +6,4 @@ servidor/*
 !servidor/preparar_servidor.ps1
 __pycache__/
 .pytest_cache/
+chaves.txt
