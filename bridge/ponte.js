@@ -414,6 +414,10 @@ function criarBot(p) {
       mov.allowSprinting = true;
       mov.liquidCost = 6; // evita atravessar água
       bot.pathfinder.setMovements(mov);
+      // Sem a ferramenta certa e sem baús, o mineflayer-tool 1.2.0 chama equipForBlock para sempre:
+      // trava o Node e enche a memória (ex.: coletar stone sem picareta). Sem buscar em baús, dá só um erro.
+      const equipar = bot.tool.equipForBlock.bind(bot.tool);
+      bot.tool.equipForBlock = (bloco, op = {}, cb) => equipar(bloco, { ...op, getFromChest: false }, cb);
       // Limites do cálculo de caminho: sem eles, cada bot pode montar uma busca enorme
       // (milhões de nós) e a ponte fica sem memória. Com vários bots, cada um pensa pouco por tick.
       bot.pathfinder.thinkTimeout = 2500;  // ms no total para achar um caminho

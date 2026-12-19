@@ -65,7 +65,7 @@ class Ponte:
             try:
                 self.ws = await websockets.connect(self.url, max_size=2**22, ping_interval=None)
                 break
-            except OSError:
+            except (OSError, websockets.WebSocketException):  # handshake cortado também
                 await asyncio.sleep(3)
         if self.fechando:
             return
