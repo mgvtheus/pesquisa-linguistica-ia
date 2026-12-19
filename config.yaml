@@ -20,7 +20,7 @@ reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "pr
 escrita_liberada: false      # libere pelo painel quando houver vocabulário falado estável
 # pasta_resourcepacks: ""    # opcional; por padrão usa %APPDATA%\.minecraft\resourcepacks
 
-dificuldade: peaceful   # peaceful (sem monstros), easy, normal. Também muda no painel ou com !pacifico / !facil no chat
+dificuldade: easy       # peaceful (sem monstros), easy, normal. Também muda no painel ou com !pacifico / !facil no chat
 pular_noites: false     # true: a noite vira dia logo que começa (também no painel ou com !noites)
 semente: 42   # sorteios (conhecimentos extras, descobertas) reprodutíveis
 
