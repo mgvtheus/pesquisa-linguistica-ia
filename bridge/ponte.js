@@ -155,7 +155,7 @@ async function executar(bot, a) {
 
     case 'explorar': {
       // anda numa direção aleatória (ou dada) por ~N blocos
-      const dist = Math.min(Math.max(Number(a.distancia) || 20, 4), 64);
+      const dist = Math.min(Math.max(Number(a.distancia) || 20, 4), 40);
       const graus = { north: 180, northeast: 135, east: 90, southeast: 45, south: 0, southwest: 315, west: 270, northwest: 225 }[String(a.direcao).toLowerCase()];
       const ang = graus != null ? graus * Math.PI / 180 : Math.random() * 2 * Math.PI;
       const p = bot.entity.position;
@@ -414,6 +414,11 @@ function criarBot(p) {
       mov.allowSprinting = true;
       mov.liquidCost = 6; // evita atravessar água
       bot.pathfinder.setMovements(mov);
+      // Limites do cálculo de caminho: sem eles, cada bot pode montar uma busca enorme
+      // (milhões de nós) e a ponte fica sem memória. Com vários bots, cada um pensa pouco por tick.
+      bot.pathfinder.thinkTimeout = 2500;  // ms no total para achar um caminho
+      bot.pathfinder.tickTimeout = 8;      // ms por tick (6 bots x 8 ms cabem em um tick de 50 ms)
+      bot.pathfinder.searchRadius = 72;    // blocos a partir de onde está
       bots.set(p.agente, bot);
       instintos(bot, p.agente);
       pronto = true;
@@ -478,7 +483,13 @@ wss.on('connection', ws => {
 console.log(`ponte ouvindo em ws://127.0.0.1:${PORTA_WS}`);
 process.on('uncaughtException', e => console.error('erro não tratado (continuando):', e));
 process.on('unhandledRejection', e => console.error('promessa rejeitada (continuando):', e));
+// Válvula de segurança: se a memória subir demais, cancela todos os cálculos de caminho em andamento
+// (é o que mais consome) antes que a ponte caia.
 setInterval(() => {
   const mb = Math.round(process.memoryUsage().heapUsed / 1e6);
-  if (mb > 1500) console.warn(`memória da ponte alta: ${mb} MB`);
-}, 60000);
+  if (mb > 1200) {
+    console.warn(`memória da ponte alta (${mb} MB): cancelando os caminhos em cálculo`);
+    for (const b of bots.values()) { try { b.pathfinder.setGoal(null); b.clearControlStates(); } catch { } }
+    if (global.gc) global.gc();
+  }
+}, 5000);
