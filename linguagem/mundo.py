@@ -12,6 +12,7 @@ from . import filtro, ipa
 from .agente import Agente
 from .conhecimento import Conhecimento
 from .escrita import Escrita
+from .experimento import Desafios, Experimento
 from .llm import de_config
 from .ponte import Ponte
 from .rcon import RCON
@@ -52,8 +53,89 @@ class Mundo:
         self._vistos: dict[tuple, float] = {}
         self.gestos: dict[str, tuple[float, str]] = {}
         self._retorno: dict[tuple, dict] = {}
+        self._tarefas: list = []
         self.dificuldade_atual = cfg.get("dificuldade", "easy")
-        self.pular_noites = bool(cfg.get("pular_noites", False))  # falante -> (quando, para onde apontou)
+        self.pular_noites = bool(cfg.get("pular_noites", False))
+        # condição experimental: "experimental" (padrão) ou "controle" (sem filtro anti-língua e sem léxico privado)
+        self.condicao = str(cfg.get("condicao", "experimental")).lower()
+        self.controle = self.condicao == "controle"
+        self.civs: dict[str, dict] = {c["nome"]: c for c in cfg["civilizacoes"]}
+        self.experimento = Experimento(self)
+        self.desafios = Desafios(self)
+        self._membros_iniciais()
+
+    # ---------- membros (mudam com as gerações) ----------
+    def _membros_iniciais(self):
+        db = self.registro.db
+        if not db.execute("SELECT COUNT(*) FROM membros").fetchone()[0]:  # senão: rodada retomada, usa o banco
+            for civ in self.civs.values():
+                for n in civ["agentes"]:
+                    db.execute("INSERT OR IGNORE INTO membros (civ, nome, geracao, ativo, entrou) VALUES (?,?,?,?,?)",
+                               (civ["nome"], n, 0, 1, time.time()))
+            db.commit()
+        self._cache_civ = self.todos_por_civ()
+
+    def todos_por_civ_cache(self) -> dict[str, list[str]]:
+        """Cópia em memória (o painel roda em outra thread e não deve tocar no banco do mundo)."""
+        return self._cache_civ
+
+    def grupo(self, civ: str) -> list[str]:
+        return [r[0] for r in self.registro.db.execute(
+            "SELECT nome FROM membros WHERE civ=? AND ativo=1 ORDER BY entrou", (civ,))]
+
+    def todos_por_civ(self) -> dict[str, list[str]]:
+        """Todos que já viveram em cada civilização (para as métricas)."""
+        out: dict[str, list[str]] = {c: [] for c in self.civs}
+        for civ, n in self.registro.db.execute("SELECT civ, nome FROM membros ORDER BY entrou"):
+            out.setdefault(civ, []).append(n)
+        return out
+
+    def _novo_agente(self, nome: str, civ: str, novato: bool = False) -> Agente:
+        a = Agente(nome, civ, [], self, novato=novato)
+        a.diario(f"# Diário de {nome} (civilização {civ}{', novato' if novato else ''})\n\n"
+                 f"Condição: {self.condicao} · semente {self.semente} · início {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                 f"Sabe fazer: {', '.join(self.conhecimento.lista(nome)) or 'nada'}")
+        return a
+
+    async def adicionar_agente(self, civ: str, nome: str, geracao: int = 0, novato: bool = False, perto_de: str | None = None):
+        s = self.cfg["servidor"]
+        await self.ponte.criar(nome, s["host"], s["porta"], s.get("versao"))
+        self.registro.db.execute("INSERT OR REPLACE INTO membros (civ, nome, geracao, ativo, entrou) VALUES (?,?,?,?,?)",
+                                 (civ, nome, geracao, 1, time.time()))
+        self.registro.db.commit()
+        self._cache_civ = self.todos_por_civ()
+        self.conhecimento.iniciar(nome, so_basico=novato)
+        a = self._novo_agente(nome, civ, novato)
+        self.agentes[nome] = a
+        await asyncio.sleep(3)
+        if perto_de:
+            self.comando(f"tp {nome} {perto_de}")
+            self.comando(f"execute as {nome} at @s run spawnpoint @s ~ ~ ~")
+        self.registro.evento(nome, "nasceu", {"civ": civ, "geracao": geracao, "novato": novato})
+        if self.loop and not self.encerrar.is_set():
+            self._tarefas.append(asyncio.create_task(a.viver()))
+        return a
+
+    async def remover_agente(self, nome: str):
+        self.registro.db.execute("UPDATE membros SET ativo=0, saiu=? WHERE nome=?", (time.time(), nome))
+        self.registro.db.commit()
+        a = self.agentes.pop(nome, None)
+        for outro in self.agentes.values():  # desafio que dependia de quem saiu: cancelado
+            if outro.desafio and outro.desafio.get("de") == nome:
+                self.registro.db.execute("UPDATE desafios SET cumprido=-1, t_fim=? WHERE id=?", (time.time(), outro.desafio["id"]))
+                outro.desafio = None
+        if a and a.desafio:
+            self.registro.db.execute("UPDATE desafios SET cumprido=-1, t_fim=? WHERE id=?", (time.time(), a.desafio["id"]))
+        self.registro.db.commit()
+        if a:
+            a.diario(f"### {time.strftime('%H:%M:%S')} · SAIU DO MUNDO (substituído pela geração seguinte)")
+            if a.tarefa:
+                a.tarefa.cancel()
+        try:
+            await self.ponte.pedir("remover", agente=nome, timeout=15)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"não consegui remover {nome} da ponte: {e}")
+        self.registro.evento(nome, "saiu", {})
 
     def log(self, msg: str):
         print(time.strftime("%H:%M:%S"), msg, flush=True)
@@ -94,20 +176,20 @@ class Mundo:
                 a.lembrar(f"I watched {autor.nome} make {item}; now I know how", 7, "aprendizado")
                 self.registro.evento(a.nome, "aprendizado", {"item": item, "de": autor.nome})
 
-    def posicionar(self, civ: dict):
+    def posicionar(self, civ: dict, nomes: list[str]):
         """Põe os agentes da civilização em terra firme perto do centro (nunca na água) e fixa o renascimento."""
         if not self.rcon:
             return
         sp = civ.get("spawn") or {}
         x, z = sp.get("x", 0), sp.get("z", 0)
         tag = f"civ_{civ['nome']}"
-        for n in civ["agentes"]:
+        for n in nomes:
             self.comando(f"tag {n} add {tag}")
         for raio in (12, 32, 64, 128, 256):
             r = self.comando(f"spreadplayers {x} {z} 2 {raio} false @a[tag={tag}]")
             if r.lower().startswith("spread"):
                 break
-        for n in civ["agentes"]:
+        for n in nomes:
             self.comando(f"execute as {n} at @s run spawnpoint @s ~ ~ ~")
 
     def liberar_escrita(self, valor: bool = True):
@@ -152,6 +234,9 @@ class Mundo:
                 elif c in ("pacifico", "pacífico", "facil", "fácil", "normal", "dificil", "difícil"):
                     self.dificuldade({"pacifico": "peaceful", "pacífico": "peaceful", "facil": "easy", "fácil": "easy",
                                       "normal": "normal", "dificil": "hard", "difícil": "hard"}[c])
+                elif c.startswith("nota "):
+                    self.experimento.nota(texto[1:].strip()[5:].strip())
+                    self.comando('tellraw ' + de + ' ' + json.dumps({"text": "(nota salva no diário de campo)", "color": "gray", "italic": True}))
                 elif c in ("noites", "pular noites"):
                     self.pular_noites = not self.pular_noites
                     self.log("pular noites: " + ("sim" if self.pular_noites else "não"))
@@ -188,6 +273,7 @@ class Mundo:
             self.registro.evento(ag.nome, tipo, ev)
             if tipo == "morte":
                 ag.lembrar("I died and woke up somewhere else. Everything I carried is gone.", 9, "evento")
+                ag.diario(f"### {time.strftime('%H:%M:%S')} · MORREU" + (f" ({ev.get('motivo')})" if ev.get('motivo') else ""))
             elif tipo == "ferido":
                 ag.lembrar(f"Something hurt me (health {ev.get('vida')})", 6, "evento")
                 ag.acordar.set()
@@ -232,13 +318,12 @@ class Mundo:
         """A ponte reiniciou: recria os bots e reposiciona."""
         s = self.cfg["servidor"]
         self.log("ponte de volta; recriando os bots")
-        for civ in self.cfg["civilizacoes"]:
-            for nome in civ["agentes"]:
-                try:
-                    await self.ponte.criar(nome, s["host"], s["porta"], s.get("versao"))
-                except Exception as e:  # noqa: BLE001
-                    self.log(f"não consegui recriar {nome}: {e}")
-                await asyncio.sleep(1)
+        for nome in list(self.agentes):
+            try:
+                await self.ponte.criar(nome, s["host"], s["porta"], s.get("versao"))
+            except Exception as e:  # noqa: BLE001
+                self.log(f"não consegui recriar {nome}: {e}")
+            await asyncio.sleep(1)
 
     # ---------- ciclo ----------
     async def iniciar(self):
@@ -246,14 +331,16 @@ class Mundo:
         await self.ponte.conectar()
         if self.rcon:
             self.comando("gamerule doImmediateRespawn true")
-        for civ in self.cfg["civilizacoes"]:
-            for nome in civ["agentes"]:
+        for civ in self.civs.values():
+            nomes = self.grupo(civ["nome"])
+            novatos = {r[0] for r in self.registro.db.execute("SELECT nome FROM membros WHERE civ=? AND geracao>0", (civ["nome"],))}
+            for nome in nomes:
                 await self.ponte.criar(nome, s["host"], s["porta"], s.get("versao"))
-                self.agentes[nome] = Agente(nome, civ["nome"], civ["agentes"], self)
-                self.conhecimento.iniciar(nome)
+                self.conhecimento.iniciar(nome, so_basico=nome in novatos)
+                self.agentes[nome] = self._novo_agente(nome, civ["nome"], nome in novatos)
                 self.log(f"agente {nome} ({civ['nome']}) entrou no mundo")
                 await asyncio.sleep(1)
-            self.posicionar(civ)
+            self.posicionar(civ, nomes)
 
     async def rodar(self, duracao_min: float | None = None, painel: bool = True):
         self.loop = asyncio.get_running_loop()
@@ -269,8 +356,14 @@ class Mundo:
         await self.iniciar()
         self.dificuldade(self.dificuldade_atual)
         asyncio.create_task(self._vigia_noite())
+        self.log(f"condição: {self.condicao} · semente {self.semente} · dados em {self.dados}")
         self.log("LLM:\n" + self.llm.resumo())
-        tarefas = [asyncio.create_task(a.viver()) for a in self.agentes.values()]
+        self._tarefas = [asyncio.create_task(a.viver()) for a in self.agentes.values()]
+        for a, t in zip(self.agentes.values(), self._tarefas):
+            a.tarefa = t
+        for f in (self.experimento.ciclo_compreensao, self.experimento.ciclo_geracoes, self.desafios.ciclo):
+            self._tarefas.append(asyncio.create_task(f()))
+        tarefas = self._tarefas
         try:
             try:
                 await asyncio.wait_for(self.encerrar.wait(), timeout=duracao_min * 60 if duracao_min else None)

@@ -24,6 +24,18 @@ dificuldade: easy       # peaceful (sem monstros), easy, normal. Também muda no
 pular_noites: false     # true: a noite vira dia logo que começa (também no painel ou com !noites)
 semente: 42   # sorteios (conhecimentos extras, descobertas) reprodutíveis
 
+# ---------- desenho experimental ----------
+# Use nova_rodada.bat para trocar condição/semente: ele cria um mundo novo e uma pasta de dados separada
+# (dados/<condicao>_s<semente>) sem você editar este arquivo.
+condicao: experimental   # experimental = filtro anti-língua + léxico privado; controle = sem os dois (só mede)
+teste_compreensao_minutos: 10   # a cada N min: um agente ouve uma palavra de outro e escolhe o que ela significa (0 = desliga)
+desafios:                # necessidades que obrigam a pedir algo com QUANTIDADE a outro membro do grupo
+  ativo: true
+  a_cada_minutos: 15
+geracoes:                # o mais velho de cada civilização sai e entra um novato que só sabe o básico
+  ativo: false           # ligue para rodadas longas (várias horas)
+  a_cada_minutos: 60
+
 # O que os agentes sabem fabricar ao nascer. Todos sabem o "basico"; cada um sabe
 # também alguns "extras" sorteados (diferentes entre si). O resto eles descobrem
 # experimentando ou aprendem uns com os outros (vendo fazer ou recebendo o objeto).
@@ -45,7 +57,27 @@ civilizacoes:
 # Provedores gratuitos (API compatível com OpenAI). Só são usados os que têm chave no .env.
 # Os limites abaixo são conservadores; ajuste se o seu painel mostrar outros.
 # Nomes de modelo mudam: rode `python -m linguagem modelos` para ver os disponíveis.
+# A ordem importa: para as decisões rotineiras ("rapida") os modelos menores vêm primeiro e
+# poupam a cota dos maiores, que ficam para as reflexões ("profunda"). Nos planos gratuitos a cota
+# é POR MODELO, então um modelo menor extra é cota extra com a mesma chave.
 provedores:
+  groq_rapido:
+    url: https://api.groq.com/openai/v1/chat/completions
+    chave_env: GROQ_API_KEY
+    modelo: openai/gpt-oss-20b
+    niveis: [rapida]
+    rpm: 9
+    rpd: 95
+    tpm: 7500
+    tpd: 190000
+    extra: {reasoning_effort: low}
+  gemini_lite:
+    url: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+    chave_env: GEMINI_API_KEY
+    modelo: gemini-flash-lite-latest   # se der erro, rode `python -m linguagem modelos` e troque pelo nome listado
+    niveis: [rapida]
+    rpm: 10
+    rpd: 900
   gemini:
     url: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
     chave_env: GEMINI_API_KEY

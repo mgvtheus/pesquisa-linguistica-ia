@@ -62,11 +62,14 @@ class Conhecimento:
         self.n_extras = int(cfg.get("extras_por_agente", 3))
         self.semente = semente
 
-    def iniciar(self, agente: str):
+    def iniciar(self, agente: str, so_basico: bool = False):
+        """so_basico: novatos (gerações seguintes) nascem só com o básico e aprendem o resto com os mais velhos."""
         if self.db.execute("SELECT 1 FROM conhecimento WHERE agente=? LIMIT 1", (agente,)).fetchone():
             return  # já tem (execução anterior)
         for it in self.basico:
             self.aprender(agente, it, "inato")
+        if so_basico:
+            return
         rng = random.Random(f"{self.semente}:{agente}")  # sorteio reprodutível
         for it in rng.sample(self.extras, min(self.n_extras, len(self.extras))):
             self.aprender(agente, it, "inato (extra)")

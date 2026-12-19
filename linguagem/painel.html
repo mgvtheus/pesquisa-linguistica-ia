@@ -51,13 +51,28 @@
   <button data-aba="falas" class="on">Falas</button>
   <button data-aba="lexicos">Léxicos</button>
   <button data-aba="glifos">Escrita</button>
-  <button data-aba="metricas">Métricas</button>
+  <button data-aba="agentes">Diários dos agentes</button>
+  <button data-aba="campo">Diário de campo</button>
+  <button data-aba="metricas">Experimento</button>
   <button data-aba="sistema">Sistema</button>
 </nav>
 <main>
   <section id="falas"></section>
   <section id="lexicos" hidden></section>
   <section id="glifos" hidden></section>
+  <section id="agentes" hidden>
+    <div class="card"><label>Agente: <select id="sAg"></select></label>
+      <span class="mut"> · o arquivo completo fica em dados/…/agentes/&lt;nome&gt;.md</span></div>
+    <div class="card"><pre id="diarioAg" class="ipa" style="font-size:14px"></pre></div>
+  </section>
+  <section id="campo" hidden>
+    <div class="card">
+      <p class="mut">Suas anotações de pesquisador, com hora, gravadas no banco da rodada (também dá para escrever no jogo: <b>!nota texto</b>).</p>
+      <textarea id="tNota" rows="4" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx)"></textarea>
+      <p><button class="pri" id="bNota">Salvar nota</button></p>
+    </div>
+    <div id="notas"></div>
+  </section>
   <section id="metricas" hidden></section>
   <section id="sistema" hidden></section>
 </main>
@@ -66,7 +81,9 @@ const $ = s => document.querySelector(s);
 const el = (tag, txt, cls) => { const e = document.createElement(tag); if (txt != null) e.textContent = txt; if (cls) e.className = cls; return e; };
 let aba = 'falas', est = {};
 
-async function post(url) { const r = await fetch(url, { method: 'POST' }); return r.json(); }
+async function post(url, corpo) { const r = await fetch(url, { method: 'POST', body: corpo == null ? null : JSON.stringify(corpo) }); return r.json(); }
+$('#bNota').addEventListener('click', async () => { const t = $('#tNota').value.trim(); if (!t) return; await post('/api/diario', { texto: t }); $('#tNota').value = ''; atualizar(); });
+$('#sAg').addEventListener('change', () => atualizar());
 $('#bPausar').addEventListener('click', () => post('/api/pausar').then(atualizar));
 $('#bContinuar').addEventListener('click', () => post('/api/continuar').then(atualizar));
 $('#bEscrita').addEventListener('click', () => post(est.escrita_liberada ? '/api/escrita/bloquear' : '/api/escrita/liberar').then(atualizar));
@@ -102,6 +119,26 @@ async function atualizar() {
   $('#bEscrita').textContent = est.escrita_liberada ? '✍ Bloquear escrita' : '✍ Liberar escrita';
   if (document.activeElement !== $('#sDif')) $('#sDif').value = est.dificuldade;
   $('#bNoites').textContent = '🌙 Pular noites: ' + (est.pular_noites ? 'sim' : 'não');
+  $('#estado').textContent += ' · ' + est.condicao + ' · semente ' + est.semente;
+  if (aba === 'agentes') {
+    const sel = $('#sAg'), atual = sel.value;
+    const nomes = est.todos_agentes || [];
+    if (sel.options.length !== nomes.length) { sel.replaceChildren(...nomes.map(n => el('option', n))); if (atual && nomes.includes(atual)) sel.value = atual; }
+    if (sel.value) {
+      const r = await (await fetch('/api/diario_agente?nome=' + encodeURIComponent(sel.value))).json();
+      const pre = $('#diarioAg'), noFim = pre.parentElement.getBoundingClientRect().bottom <= innerHeight + 40;
+      if (pre.textContent !== r.texto) { pre.textContent = r.texto || '(vazio ainda)'; if (noFim) scrollTo(0, document.body.scrollHeight); }
+    }
+    return;
+  }
+  if (aba === 'campo') {
+    const n = await (await fetch('/api/diario')).json();
+    const c = el('div', null, 'card');
+    c.appendChild(tabela(['quando', 'nota'], n.map(x => [new Date(x.t * 1000).toLocaleString(), x.texto])));
+    if (!n.length) c.appendChild(el('p', 'Nenhuma nota ainda.', 'mut'));
+    $('#notas').replaceChildren(c);
+    return;
+  }
   const sec = $('#' + aba); sec.replaceChildren();
 
   if (aba === 'falas') {
@@ -133,8 +170,21 @@ async function atualizar() {
     c.appendChild(box); sec.appendChild(c);
   }
   if (aba === 'metricas') {
+    const x = await (await fetch('/api/experimento')).json();
+    const ct = el('div', null, 'card'); ct.appendChild(el('h3', 'Testes de compreensão (acaso = 20%)'));
+    ct.appendChild(tabela(['hora', 'tipo', 'palavra', 'de', 'ouvinte', 'significado', 'escolheu', ''],
+      x.testes.map(t => [new Date(t.t * 1000).toLocaleTimeString(), t.tipo === 'mesma_civ' ? 'mesma civ' : 'outra civ', td(t.palavra, 'ipa'),
+        t.falante, t.ouvinte, t.alvo, t.escolha, td(t.acerto ? '✓' : '✗', t.acerto ? 'ok' : 'no')])));
+    if (!x.testes.length) ct.appendChild(el('p', 'O primeiro teste acontece depois de alguns minutos de falas.', 'mut'));
+    sec.appendChild(ct);
+    const cd = el('div', null, 'card'); cd.appendChild(el('h3', 'Desafios de comunicação'));
+    cd.appendChild(tabela(['hora', 'civ', 'quem precisa', 'quem tem', 'o quê', 'situação'],
+      x.desafios.map(d => [new Date(d.t * 1000).toLocaleTimeString(), d.civ, d.quem_precisa, d.quem_tem, d.quantidade + ' ' + d.item,
+        td(d.cumprido < 0 ? 'cancelado (alguém saiu)' : ['pendente', 'cumprido', 'cumprido (quantidade exata)'][d.cumprido] || '', d.cumprido > 0 ? 'ok' : 'mut')])));
+    if (!x.desafios.length) cd.appendChild(el('p', 'Nenhum desafio ainda.', 'mut'));
+    sec.appendChild(cd);
     const m = await (await fetch('/api/metricas')).json();
-    const c = el('div', null, 'card'); c.appendChild(el('pre', JSON.stringify(m, null, 2))); sec.appendChild(c);
+    const c = el('div', null, 'card'); c.appendChild(el('h3', 'Todas as métricas')); c.appendChild(el('pre', JSON.stringify(m, null, 2))); sec.appendChild(c);
   }
   if (aba === 'sistema') {
     const c = el('div', null, 'card');

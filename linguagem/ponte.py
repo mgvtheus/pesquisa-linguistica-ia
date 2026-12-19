@@ -39,11 +39,18 @@ class Ponte:
     async def _ler(self):
         try:
             async for raw in self.ws:
-                msg = json.loads(raw)
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
                 if "evento" in msg:
                     asyncio.create_task(self.ao_evento(msg))
-                elif msg.get("id") in self._pendentes:
-                    self._pendentes.pop(msg["id"]).set_result(msg)
+                else:
+                    # o pedido pode ter sido cancelado (ex.: agente removido no meio de uma ação):
+                    # nesse caso a resposta atrasada é só descartada, sem derrubar a leitura
+                    f = self._pendentes.pop(msg.get("id"), None)
+                    if f is not None and not f.done():
+                        f.set_result(msg)
         except websockets.ConnectionClosed:
             pass
         # ligação caiu: falha os pedidos pendentes e tenta religar (a ponte pode ter reiniciado)
@@ -68,18 +75,20 @@ class Ponte:
 
     async def pedir(self, cmd: str, timeout: float = 180, **kw):
         self._id += 1
+        meu_id = self._id
         fut = asyncio.get_running_loop().create_future()
-        self._pendentes[self._id] = fut
+        self._pendentes[meu_id] = fut
         try:
-            await self.ws.send(json.dumps({"id": self._id, "cmd": cmd, **kw}, ensure_ascii=False))
+            await self.ws.send(json.dumps({"id": meu_id, "cmd": cmd, **kw}, ensure_ascii=False))
         except websockets.ConnectionClosed:
-            self._pendentes.pop(self._id, None)
+            self._pendentes.pop(meu_id, None)
             raise ErroPonte("ponte desconectada")
         try:
             r = await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
-            self._pendentes.pop(self._id, None)
             raise ErroPonte(f"{cmd}: sem resposta da ponte")
+        finally:
+            self._pendentes.pop(meu_id, None)
         if not r.get("ok"):
             raise ErroPonte(r.get("erro", "erro desconhecido"))
         return r.get("resultado")

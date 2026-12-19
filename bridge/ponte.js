@@ -214,7 +214,8 @@ async function executar(bot, a) {
       if (!item) throw new Error(`não tenho ${a.item}`);
       await ir(bot, e.position, 3, 30000).catch(() => {});
       await bot.lookAt(e.position.offset(0, 1.2, 0), true);
-      await bot.toss(item.type, null, Math.min(a.quantidade ?? 1, item.count));
+      const n = Math.min(a.quantidade ?? 1, item.count);
+      await bot.toss(item.type, null, n);
       // Se quem recebe é um agente, ele vai até o item (humanos pegam andando por cima).
       const receptor = bots.get(a.alvo);
       if (receptor) {
@@ -222,7 +223,7 @@ async function executar(bot, a) {
         const solto = receptor.nearestEntity(x => x.name === 'item' && x.position.distanceTo(receptor.entity.position) < 8);
         if (solto) await ir(receptor, solto.position, 0.5, 8000).catch(() => {});
       }
-      return `dei ${a.item} para ${a.alvo}`;
+      return `dei ${n} ${item.name} para ${a.alvo}`;
     }
 
     case 'largar': {

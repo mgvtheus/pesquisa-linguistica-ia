@@ -55,6 +55,13 @@ _CAMPOS = {"seconds": "segundos", "direction": "direcao", "distance": "distancia
 _GESTOS = {"jump": "pular", "crouch": "agachar", "wave": "acenar", "shake_head": "balançar_cabeça"}
 
 
+def _pos(p) -> str:
+    try:
+        return f"x {p['x']}, y {p['y']}, z {p['z']}"
+    except (TypeError, KeyError):
+        return str(p)
+
+
 def traduzir_acao(a: dict) -> dict:
     tipo = _MAPA.get(str(a.get("type", "wait")), "esperar")
     out = {"tipo": tipo}
@@ -114,6 +121,20 @@ class Agente:
     glifos_vistos: set = field(default_factory=set)
     ultima_pos: dict | None = None
     turnos: int = 0
+    novato: bool = False
+    desafio: dict | None = None
+    _ouvidos_diario: list = field(default_factory=list)
+    tarefa: object = None
+
+    # ---------- diário legível (um arquivo por agente) ----------
+    def diario(self, texto: str):
+        try:
+            pasta = self.mundo.dados / "agentes"
+            pasta.mkdir(parents=True, exist_ok=True)
+            with open(pasta / f"{self.nome}.md", "a", encoding="utf-8") as f:
+                f.write(texto.rstrip() + "\n\n")
+        except OSError:
+            pass
 
     # ---------- memória ----------
     def lembrar(self, texto: str, importancia: float = 3, tipo: str = "observacao"):
@@ -137,6 +158,7 @@ class Agente:
     def ouvir(self, de: str, texto: str, distancia, apontando: str | None = None):
         extra = f", pointing at {apontando}" if apontando else ""
         self.ouvidos.append((time.time(), de, texto, distancia, apontando))
+        self._ouvidos_diario.append(f"/{texto}/ de {de} ({distancia} m){' apontando para ' + apontando if apontando else ''}")
         self.lembrar(f"{de} made the sounds /{texto}/{extra} (distance {distancia} blocks)", 5, "ouvido")
         self.acordar.set()
 
@@ -165,8 +187,15 @@ class Agente:
         agora = time.time()
         ouvidos = "\n".join(f"- {int(agora - t)}s ago, {de} ({d}m away): /{tx}/" + (f" while pointing at {ap}" if ap else "")
                              for t, de, tx, d, ap in self.ouvidos) or "- (silence)"
-        lex = self.mundo.registro.lexico(self.nome)[:40]
+        lex = [] if self.mundo.controle else self.mundo.registro.lexico(self.nome)[:40]
         lex_txt = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty: you know no sounds yet)"
+        lex_bloco = "" if self.mundo.controle else f"YOUR PRIVATE LEXICON (guesses):\n{lex_txt}\n\n"
+        extra = ""
+        if self.novato:
+            extra += ("\nYOU ARE YOUNG: you just arrived. The elders already share sounds you don't know. "
+                      "Learn their sounds by listening and watching what they do and point at, and use them.\n")
+        if self.desafio:
+            extra += f"\nYOUR CURRENT NEED: {self.desafio['texto']}\n"
         percep = self._descrever(est)
         memorias = "\n".join(self.recuperar(percep + " " + ouvidos)) or "- (none)"
         rej = ""
@@ -182,10 +211,15 @@ class Agente:
             if conhecidos:
                 escrita_txt = "\n\nWRITTEN SYMBOLS YOU KNOW (shapes):\n" + self.mundo.escrita.formas(conhecidos)
         saber = ", ".join(self.mundo.conhecimento.lista(self.nome)) or "nothing yet"
-        usuario = (f"NOW:\n{percep}\n\nTHINGS YOU KNOW HOW TO MAKE: {saber}\n\nSOUNDS YOU HEARD RECENTLY:\n{ouvidos}\n\n"
-                   f"YOUR PRIVATE LEXICON (guesses):\n{lex_txt}\n\nRELEVANT MEMORIES:\n{memorias}\n\n"
+        usuario = (f"NOW:\n{percep}\n{extra}\nTHINGS YOU KNOW HOW TO MAKE: {saber}\n\nSOUNDS YOU HEARD RECENTLY:\n{ouvidos}\n\n"
+                   f"{lex_bloco}RELEVANT MEMORIES:\n{memorias}\n\n"
                    f"Last action: {self.ultima_acao} -> {self.ultimo_resultado}{escrita_txt}\n{rej}\nWhat do you do now?")
-        msgs = [{"role": "system", "content": SISTEMA.format(nome=self.nome, grupo=", ".join(self.grupo), acoes=acoes)},
+        sistema = SISTEMA.format(nome=self.nome, grupo=", ".join(self.mundo.grupo(self.civ)), acoes=acoes)
+        if self.mundo.controle:  # condição controle: sem léxico privado estruturado
+            sistema = sistema.replace("- Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong; update them with evidence. ", "- ")
+            sistema = sistema.replace(' "lexicon": [{{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}}],\n', "")
+            sistema = sistema.replace(' "lexicon": [{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}],\n', "")
+        msgs = [{"role": "system", "content": sistema},
                 {"role": "user", "content": usuario}]
         texto, prov = await self.mundo.llm.completar(msgs, nivel="rapida", max_tokens=700)
         self.mundo.registro.decisao(self.nome, prov, "rapida", texto)
@@ -198,6 +232,8 @@ class Agente:
         if ok:
             f = filtro.verificar(v.texto)
             ok, motivo = f.permitido, f.motivo
+            if self.mundo.controle and not ok:  # controle: só mede, não bloqueia
+                ok, motivo = True, f"(controle) {f.motivo}"
         self.mundo.registro.enunciado(self.nome, self.civ, v.texto, ok, motivo, intencao, pos)
         if not ok:
             self.rejeicoes.append(f"/{v.texto}/ ({motivo}{': ' + ''.join(v.invalidos) if v.invalidos else ''})")
@@ -219,7 +255,7 @@ class Agente:
             self.mundo.log(f"[{self.nome}] resposta inválida do LLM: {e}")
             return
 
-        for item in d.get("lexicon") or []:
+        for item in ([] if self.mundo.controle else d.get("lexicon") or []):
             try:
                 forma = ipa.normalizar(str(item["form"]))
                 escrita_ok = re.fullmatch(r"(G\d+|_)( (G\d+|_))*", forma or "")
@@ -257,6 +293,21 @@ class Agente:
         self.mundo.registro.acao(self.nome, acao, ok, res)
         if not ok:
             self.lembrar(f"I tried {self.ultima_acao} but {res}", 2, "falha")
+        linhas = [f"### {time.strftime('%H:%M:%S')} · turno {self.turnos + 1}",
+                  f"- **Onde/como:** {_pos(est['posicao'])}, vida {round(est['vida'] or 0)}/20, fome {est['fome']}/20, {'dia' if est['dia'] else 'noite'}"]
+        if self._ouvidos_diario:
+            linhas.append("- **Ouviu:** " + "; ".join(self._ouvidos_diario[-6:]))
+            self._ouvidos_diario.clear()
+        linhas.append(f"- **Pensou:** {d.get('thought', '')}")
+        if fala:
+            linhas.append(f"- **Disse:** /{fala}/ — queria dizer: {d.get('say_intent', '')}" + (f" (apontando para {alvo})" if alvo else ""))
+        linhas.append(f"- **Fez:** {self.ultima_acao} → {'ok' if ok else 'falhou'}: {self.ultimo_resultado}")
+        lx = [] if self.mundo.controle else (d.get("lexicon") or [])
+        if lx:
+            linhas.append("- **Léxico:** " + "; ".join(f"/{i.get('form')}/ = {i.get('meaning')} ({i.get('confidence')})" for i in lx[:6] if isinstance(i, dict)))
+        if d.get("remember"):
+            linhas.append(f"- **Guardou na memória:** {d['remember']}")
+        self.diario("\n".join(linhas))
 
     async def _executar(self, bruta: dict, est: dict):
         tipo = bruta.get("type")
@@ -279,6 +330,7 @@ class Agente:
             r = await self.mundo.ponte.acao(self.nome, {"tipo": "craftar", "item": item, "itens": concretos(item), "quantidade": 1})
             con.aprender(self.nome, item, "descobriu sozinho")
             self.lembrar(f"By experimenting I discovered how to make {item}!", 8, "descoberta")
+            self.diario(f"### {time.strftime('%H:%M:%S')} · DESCOBERTA: aprendeu sozinho a fazer **{item}**")
             self.mundo.registro.evento(self.nome, "descoberta", {"item": item})
             self.mundo.viram_fabricar(self, item)
             return f"discovered how to make {item} (made {r.get('feito', item)})", True
@@ -289,6 +341,10 @@ class Agente:
             outro = self.mundo.agentes.get(str(bruta.get("target")))
             if outro and con.aprender(outro.nome, str(bruta.get("item", "")), f"recebeu de {self.nome}"):
                 outro.lembrar(f"{self.nome} gave me {bruta.get('item')}; now I understand how it is made", 7, "aprendizado")
+            if outro:
+                m = re.match(r"dei (\d+) (\S+) para", str(r))
+                if m:
+                    await self.mundo.desafios.conferir_entrega(self.nome, outro.nome, m.group(2), int(m.group(1)))
             return r, True
         esc = self.mundo.escrita
         if tipo in ("invent_glyph", "write_sign"):
@@ -315,7 +371,7 @@ class Agente:
         mems = self.mundo.registro.memorias(self.nome, 60)
         if len(mems) < 8:
             return
-        lex = self.mundo.registro.lexico(self.nome)[:60]
+        lex = [] if self.mundo.controle else self.mundo.registro.lexico(self.nome)[:60]
         txt = "\n".join(f"- {m['texto']}" for m in mems[-60:])
         lx = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty)"
         msgs = [{"role": "system", "content": f"You are {self.nome}, a being with no inherited language, building one with your group through shared context. Think in English (private)."},
@@ -332,7 +388,7 @@ class Agente:
             self.lembrar(f"(reflection) {str(i)[:300]}", 8, "reflexao")
         if d.get("plan"):
             self.lembrar(f"(plan) {str(d['plan'])[:300]}", 7, "plano")
-        for item in d.get("lexicon") or []:
+        for item in ([] if self.mundo.controle else d.get("lexicon") or []):
             try:
                 forma = ipa.normalizar(str(item["form"]))
                 if forma:
@@ -341,6 +397,8 @@ class Agente:
             except (KeyError, TypeError, ValueError):
                 pass
         self.mundo.log(f"[{self.nome}] refletiu: {'; '.join(map(str, (d.get('insights') or [])[:2]))[:160]}")
+        self.diario(f"### {time.strftime('%H:%M:%S')} · REFLEXÃO\n" + "\n".join(f"- {i}" for i in (d.get("insights") or [])[:5])
+                    + (f"\n- **Plano:** {d.get('plan')}" if d.get("plan") else ""))
 
     async def viver(self):
         while not self.mundo.encerrar.is_set():
