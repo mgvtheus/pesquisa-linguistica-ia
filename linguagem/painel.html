@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Painel · Pesquisa linguística com IA</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --tx:#1d1d1b; --mut:#6b6b66; --bd:#e2e0d8; --ok:#2e7d4f; --no:#b3412f; --ac:#3b5bdb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --card:#1f1f1d; --tx:#ecebe6; --mut:#9a9a93; --bd:#33332f; --ok:#5fbf86; --no:#e07a66; --ac:#7d95f0; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--tx); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--bd); background:var(--card); position:sticky; top:0; }
+  h1 { font-size:17px; margin:0 12px 0 0; }
+  .estado { font-weight:600; padding:3px 10px; border-radius:99px; background:var(--bd); }
+  button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--bd); background:var(--card); color:var(--tx); cursor:pointer; }
+  button.pri { background:var(--ac); color:#fff; border-color:var(--ac); }
+  button:hover { filter:brightness(1.05); }
+  nav { display:flex; gap:4px; padding:10px 20px 0; }
+  nav button { border-bottom-left-radius:0; border-bottom-right-radius:0; }
+  nav button.on { background:var(--tx); color:var(--bg); }
+  main { padding:16px 20px 40px; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:14px; margin-bottom:12px; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { text-align:left; padding:6px 8px; border-bottom:1px solid var(--bd); vertical-align:top; }
+  th { color:var(--mut); font-weight:500; font-size:13px; }
+  .ipa { font-family: "Charis SIL","Doulos SIL","Gentium Plus","Segoe UI",serif; font-size:17px; }
+  .ok { color:var(--ok); } .no { color:var(--no); }
+  .mut { color:var(--mut); font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+  .glifos { display:flex; flex-wrap:wrap; gap:12px; }
+  .glifo { text-align:center; font-size:12px; color:var(--mut); width:96px; }
+  canvas { image-rendering: pixelated; background:var(--bg); border:1px solid var(--bd); border-radius:6px; }
+  pre { white-space:pre-wrap; font-size:13px; margin:0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pesquisa linguística com IA</h1>
+  <span class="estado" id="estado">…</span>
+  <button class="pri" id="bPausar">⏸ Pausar</button>
+  <button class="pri" id="bContinuar">▶ Continuar</button>
+  <button id="bEscrita">✍ Liberar escrita</button>
+  <button id="bExportar">⬇ Exportar dados</button>
+  <button id="bPack">Baixar fonte dos glifos</button>
+  <button id="bEncerrar">⏹ Encerrar agentes</button>
+</header>
+<nav>
+  <button data-aba="falas" class="on">Falas</button>
+  <button data-aba="lexicos">Léxicos</button>
+  <button data-aba="glifos">Escrita</button>
+  <button data-aba="metricas">Métricas</button>
+  <button data-aba="sistema">Sistema</button>
+</nav>
+<main>
+  <section id="falas"></section>
+  <section id="lexicos" hidden></section>
+  <section id="glifos" hidden></section>
+  <section id="metricas" hidden></section>
+  <section id="sistema" hidden></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, txt, cls) => { const e = document.createElement(tag); if (txt != null) e.textContent = txt; if (cls) e.className = cls; return e; };
+let aba = 'falas', est = {};
+
+async function post(url) { const r = await fetch(url, { method: 'POST' }); return r.json(); }
+$('#bPausar').addEventListener('click', () => post('/api/pausar').then(atualizar));
+$('#bContinuar').addEventListener('click', () => post('/api/continuar').then(atualizar));
+$('#bEscrita').addEventListener('click', () => post(est.escrita_liberada ? '/api/escrita/bloquear' : '/api/escrita/liberar').then(atualizar));
+$('#bExportar').addEventListener('click', async () => { const r = await post('/api/exportar'); alert('Dados exportados em:\n' + r.pasta); });
+$('#bPack').addEventListener('click', () => { location.href = '/escrita_agentes.zip'; });
+$('#bEncerrar').addEventListener('click', () => { if (confirm('Encerrar os agentes? O servidor continua ligado.')) post('/api/encerrar'); });
+document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('main section').forEach(s => s.hidden = s.id !== b.dataset.aba);
+  aba = b.dataset.aba; atualizar();
+}));
+
+function tabela(cabecalho, linhas) {
+  const t = el('table'), h = el('tr');
+  cabecalho.forEach(c => h.appendChild(el('th', c))); t.appendChild(h);
+  linhas.forEach(l => { const tr = el('tr'); l.forEach(c => tr.appendChild(c instanceof Node ? c : el('td', c))); t.appendChild(tr); });
+  return t;
+}
+function td(txt, cls) { const d = el('td'); d.appendChild(el('span', txt, cls)); return d; }
+
+function desenhar(bitmap) {
+  const c = el('canvas'); c.width = 8; c.height = 8; c.style.width = c.style.height = '64px';
+  const g = c.getContext('2d'); g.fillStyle = getComputedStyle(document.body).color;
+  bitmap.forEach((l, y) => [...l].forEach((ch, x) => { if (ch === '#') g.fillRect(x, y, 1, 1); }));
+  return c;
+}
+
+async function atualizar() {
+  try { est = await (await fetch('/api/estado')).json(); } catch { $('#estado').textContent = 'desconectado'; return; }
+  $('#estado').textContent = est.pausado ? '⏸ pausado' : '▶ rodando';
+  $('#bEscrita').textContent = est.escrita_liberada ? '✍ Bloquear escrita' : '✍ Liberar escrita';
+  const sec = $('#' + aba); sec.replaceChildren();
+
+  if (aba === 'falas') {
+    const f = await (await fetch('/api/falas')).json();
+    const card = el('div', null, 'card');
+    card.appendChild(tabela(['hora', 'agente', 'civ', 'fala (IPA)', 'intenção privada', 'filtro'],
+      f.map(x => [new Date(x.t * 1000).toLocaleTimeString(), x.agente, x.civ, td(x.texto, 'ipa'), x.intencao || '',
+                  td(x.aceito ? 'aceita' : 'barrada: ' + (x.motivo || ''), x.aceito ? 'ok' : 'no')])));
+    sec.appendChild(card);
+  }
+  if (aba === 'lexicos') {
+    const l = await (await fetch('/api/lexicos')).json();
+    const g = el('div', null, 'grid');
+    Object.entries(l).forEach(([ag, itens]) => {
+      const c = el('div', null, 'card'); c.appendChild(el('h3', ag));
+      c.appendChild(tabela(['forma', 'acha que significa', 'confiança'], itens.map(i => [td(i.forma, 'ipa'), i.significado, i.confianca.toFixed(2)])));
+      g.appendChild(c);
+    });
+    if (!Object.keys(l).length) g.appendChild(el('p', 'Nenhum agente aprendeu nada ainda.', 'mut'));
+    sec.appendChild(g);
+  }
+  if (aba === 'glifos') {
+    const gl = await (await fetch('/api/glifos')).json();
+    const c = el('div', null, 'card');
+    c.appendChild(el('p', est.escrita_liberada ? 'Escrita liberada. Para ver os glifos nas placas dentro do jogo: ative o pack "escrita_agentes" em Opções › Pacotes de recursos e aperte F3+T depois de cada glifo novo.' : 'A escrita ainda está bloqueada. Libere quando os agentes tiverem um vocabulário falado estável.', 'mut'));
+    const box = el('div', null, 'glifos');
+    gl.forEach(g => { const d = el('div', null, 'glifo'); d.appendChild(desenhar(g.bitmap)); d.appendChild(el('div', `G${g.id} · ${g.criador}`)); d.appendChild(el('div', g.intencao || '')); if (g.parece_latina) d.appendChild(el('div', '≈ ' + g.parece_latina, 'no')); box.appendChild(d); });
+    if (!gl.length) box.appendChild(el('p', 'Nenhum glifo ainda.', 'mut'));
+    c.appendChild(box); sec.appendChild(c);
+  }
+  if (aba === 'metricas') {
+    const m = await (await fetch('/api/metricas')).json();
+    const c = el('div', null, 'card'); c.appendChild(el('pre', JSON.stringify(m, null, 2))); sec.appendChild(c);
+  }
+  if (aba === 'sistema') {
+    const c = el('div', null, 'card');
+    c.appendChild(el('h3', 'Cotas de IA usadas hoje')); c.appendChild(el('pre', est.uso_llm));
+    c.appendChild(el('h3', 'Agentes'));
+    c.appendChild(tabela(['agente', 'civilização', 'turnos'], est.agentes.map(a => [a.nome, a.civ, String(a.turnos)])));
+    c.appendChild(el('p', 'Execução nº ' + est.execucao + '. Configuração e versão do código ficam registradas no banco (tabela execucoes).', 'mut'));
+    sec.appendChild(c);
+  }
+}
+atualizar(); setInterval(atualizar, 4000);
+</script>
+</body>
+</html>

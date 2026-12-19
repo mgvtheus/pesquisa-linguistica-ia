@@ -1,0 +1,315 @@
+"""Um agente: percebe, lembra, decide (via LLM), fala em IPA e age.
+
+Fase 0/1: memória simples (recência + importância + palavras em comum) e
+léxico privado. A recuperação por embeddings e a reflexão completa vêm na fase 1.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+from . import filtro, ipa
+from .llm import SemCota, extrair_json
+
+ACOES_DOC = """Available actions (pick exactly one per turn, as JSON in "action"):
+- {"type":"wait","seconds":5}
+- {"type":"explore","direction":"north|east|south|west|null","distance":20}
+- {"type":"go_to","target":"<player name or mob>"} or {"type":"go_to","x":0,"y":64,"z":0}
+- {"type":"follow","target":"<player name>"}
+- {"type":"look","target":"<player name>"} / {"type":"look","block":"<block name>"}
+- {"type":"point","target":"<player name>"} / {"type":"point","block":"<block name>"}   (look + move arm: a pointing gesture others can see)
+- {"type":"gesture","gesture":"jump|crouch|wave|shake_head"}
+- {"type":"collect","block":"<block name, or 'log' for any wood>","amount":3}
+- {"type":"give","target":"<player name>","item":"<item name>","amount":1}
+- {"type":"drop","item":"<item name>","amount":1}
+- {"type":"pick_up_items"}
+- {"type":"craft","item":"<item name>","amount":1}
+- {"type":"place","item":"<block item name>"}
+- {"type":"eat"}
+- {"type":"equip","item":"<item name>"}
+- {"type":"attack","target":"<mob or player>"}
+- {"type":"stop"}"""
+
+ACOES_ESCRITA = """Writing (your people can now make marks that last):
+- {"type":"invent_glyph","bitmap":["8 rows","of 8 chars","'#'=ink","'.'=empty",...],"meaning":"private note of what it stands for"}
+    Invent a NEW written symbol of your own design. Never copy letters, digits or symbols of any existing script.
+    It may stand for a thing, an idea, a sound, a syllable: your choice. The world names it G<number>.
+- {"type":"write_sign","glyphs":["G1","G4","_","G2"]}   ("_" = space; needs a sign item: craft "oak_sign" from planks and a stick)
+    Places a sign at your feet with those symbols. Others can read it even when you are gone."""
+
+# nomes em inglês (pensamento do agente) -> ações da ponte
+_MAPA = {"wait": "esperar", "explore": "explorar", "go_to": "ir_para", "follow": "seguir", "look": "olhar",
+         "point": "apontar", "gesture": "gesto", "collect": "coletar", "give": "dar", "drop": "largar",
+         "pick_up_items": "pegar_itens", "craft": "craftar", "place": "colocar", "eat": "comer",
+         "equip": "equipar", "attack": "atacar", "stop": "parar"}
+_CAMPOS = {"seconds": "segundos", "direction": "direcao", "distance": "distancia", "target": "alvo",
+           "block": "bloco", "amount": "quantidade", "item": "item", "gesture": "gesto",
+           "x": "x", "y": "y", "z": "z"}
+_GESTOS = {"jump": "pular", "crouch": "agachar", "wave": "acenar", "shake_head": "balançar_cabeça"}
+
+
+def traduzir_acao(a: dict) -> dict:
+    tipo = _MAPA.get(str(a.get("type", "wait")), "esperar")
+    out = {"tipo": tipo}
+    for k, v in a.items():
+        if k in _CAMPOS and v is not None:
+            out[_CAMPOS[k]] = _GESTOS.get(v, v) if k == "gesture" else v
+    return out
+
+
+SISTEMA = """You are {nome}, a living being in a world (it is Minecraft, but you experience it as your reality).
+
+LANGUAGE RULES (the core of your existence):
+- You were born WITHOUT any language. You do not speak English, Portuguese, or any human language to others.
+- Your private thoughts are in English only because that is how your mind works. Nobody can ever read them.
+- The ONLY way to talk is to produce SOUNDS, written in the International Phonetic Alphabet (IPA). Any sound a human mouth can make is allowed: clicks, tones, trills, ejectives, anything.
+- NEVER speak words or sentences of existing languages, and never encode English (or any language) into IPA. Invent your own sounds.
+- Nobody understands your sounds at first, and you do not understand theirs. Meaning must be BUILT together through shared context: point at things, give items, gesture, repeat a sound while showing something, and watch what others do after hearing a sound.
+- Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong; update them with evidence. Prefer reusing sounds you have used before for the same thing: consistency is how others learn.
+- Short utterances (1 to 4 words) are easier for others to learn.
+
+LIFE:
+- You live with your group ({grupo}). Survive, get food, shelter, tools, and cooperate. Other groups may exist far away.
+- You are curious, social and you want to be understood.
+
+{acoes}
+
+Answer ONLY with a JSON object:
+{{"thought": "your private reasoning in English (short)",
+ "say": "IPA utterance, or empty string to stay silent",
+ "say_intent": "what you mean by it, in English (private, for your own memory)",
+ "action": {{...one action...}},
+ "lexicon": [{{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}}],
+ "remember": "one short sentence worth remembering, or empty"}}"""
+
+
+@dataclass
+class Agente:
+    nome: str
+    civ: str
+    grupo: list[str]
+    mundo: "object"  # Mundo (evita import circular)
+    ouvidos: deque = field(default_factory=lambda: deque(maxlen=20))
+    acordar: asyncio.Event = field(default_factory=asyncio.Event)
+    ultima_acao: str = "nothing yet"
+    ultimo_resultado: str = ""
+    rejeicoes: list[str] = field(default_factory=list)
+    _ultimo_turno: float = -1e9
+    glifos_vistos: set = field(default_factory=set)
+    turnos: int = 0
+
+    # ---------- memória ----------
+    def lembrar(self, texto: str, importancia: float = 3, tipo: str = "observacao"):
+        self.mundo.registro.memoria(self.nome, tipo, texto, importancia)
+
+    def recuperar(self, consulta: str, k: int = 8) -> list[str]:
+        mems = self.mundo.registro.memorias(self.nome, 400)
+        if not mems:
+            return []
+        agora = time.time()
+        termos = set(re.findall(r"\w+", consulta.lower()))
+        def nota(m):
+            recencia = math.exp(-(agora - m["t"]) / 1800)  # meia-vida ~20 min de tempo real
+            rel = len(termos & set(re.findall(r"\w+", m["texto"].lower()))) / (len(termos) + 1)
+            return recencia + m["importancia"] / 10 + 2 * rel
+        melhores = sorted(mems, key=nota, reverse=True)[:k]
+        melhores.sort(key=lambda m: m["t"])
+        return [f"- {m['texto']}" for m in melhores]
+
+    # ---------- percepção ----------
+    def ouvir(self, de: str, texto: str, distancia):
+        self.ouvidos.append((time.time(), de, texto, distancia))
+        self.lembrar(f"{de} made the sounds /{texto}/ (distance {distancia} blocks)", 5, "ouvido")
+        self.acordar.set()
+
+    def _descrever(self, est: dict) -> str:
+        ents = ", ".join(
+            f"{e['nome']}{'(holding ' + e['segurando'] + ')' if e.get('segurando') else ''}"
+            f"{'[' + e['item'] + ']' if e.get('item') else ''} {e['distancia']}m {e['direcao']}"
+            for e in est["entidades"]) or "nobody"
+        blocos = ", ".join(f"{k} {v['distancia']}m {v['direcao']}" for k, v in list(est["blocos"].items())[:15]) or "nothing notable"
+        inv = ", ".join(f"{i['item']} x{i['qtd']}" for i in est["inventario"]) or "empty"
+        periodo = "day" if est["dia"] else "night"
+        placas = ""
+        if est.get("placas") and self.mundo.escrita:
+            itens = []
+            for p in est["placas"][:5]:
+                ids = self.mundo.escrita.ids_de_texto(p["texto"])
+                itens.append(f"sign {p['distancia']}m {p['direcao']}: [{ids}]")
+                self.glifos_vistos.update(int(g[1:]) for g in ids.split() if g.startswith("G"))
+            placas = "\nSigns with marks: " + "; ".join(itens) + "."
+        return (f"Position {est['posicao']}, health {est['vida']}/20, food {est['fome']}/20, {periodo}"
+                f"{', raining' if est['chovendo'] else ''}.\nYou see: {ents}.\nNearby blocks: {blocos}.\n"
+                f"Inventory: {inv}. Holding: {est['segurando']}.{placas}")
+
+    # ---------- decisão ----------
+    async def decidir(self, est: dict):
+        agora = time.time()
+        ouvidos = "\n".join(f"- {int(agora - t)}s ago, {de} ({d}m away): /{tx}/" for t, de, tx, d in self.ouvidos) or "- (silence)"
+        lex = self.mundo.registro.lexico(self.nome)[:40]
+        lex_txt = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty: you know no sounds yet)"
+        percep = self._descrever(est)
+        memorias = "\n".join(self.recuperar(percep + " " + ouvidos)) or "- (none)"
+        rej = ""
+        if self.rejeicoes:
+            rej = "\nYour mouth could not produce your last attempt: " + "; ".join(self.rejeicoes[-2:]) + \
+                  ". Use only IPA sounds and do not speak an existing language.\n"
+        acoes = ACOES_DOC
+        escrita_txt = ""
+        if self.mundo.escrita_liberada and self.mundo.escrita:
+            acoes += "\n\n" + ACOES_ESCRITA
+            meus = [g["id"] for g in self.mundo.escrita.todos() if g["criador"] == self.nome]
+            conhecidos = sorted(set(meus) | self.glifos_vistos)[-12:]
+            if conhecidos:
+                escrita_txt = "\n\nWRITTEN SYMBOLS YOU KNOW (shapes):\n" + self.mundo.escrita.formas(conhecidos)
+        usuario = (f"NOW:\n{percep}\n\nSOUNDS YOU HEARD RECENTLY:\n{ouvidos}\n\n"
+                   f"YOUR PRIVATE LEXICON (guesses):\n{lex_txt}\n\nRELEVANT MEMORIES:\n{memorias}\n\n"
+                   f"Last action: {self.ultima_acao} -> {self.ultimo_resultado}{escrita_txt}\n{rej}\nWhat do you do now?")
+        msgs = [{"role": "system", "content": SISTEMA.format(nome=self.nome, grupo=", ".join(self.grupo), acoes=acoes)},
+                {"role": "user", "content": usuario}]
+        texto, prov = await self.mundo.llm.completar(msgs, nivel="rapida", max_tokens=700)
+        self.mundo.registro.decisao(self.nome, prov, "rapida", texto)
+        return extrair_json(texto)
+
+    async def falar(self, texto: str, intencao: str, pos: dict) -> bool:
+        v = ipa.validar(texto)
+        motivo = v.motivo
+        ok = v.valido
+        if ok:
+            f = filtro.verificar(v.texto)
+            ok, motivo = f.permitido, f.motivo
+        self.mundo.registro.enunciado(self.nome, self.civ, v.texto, ok, motivo, intencao, pos)
+        if not ok:
+            self.rejeicoes.append(f"/{v.texto}/ ({motivo}{': ' + ''.join(v.invalidos) if v.invalidos else ''})")
+            return False
+        self.rejeicoes.clear()
+        await self.mundo.ponte.acao(self.nome, {"tipo": "falar", "texto": v.texto})
+        self.lembrar(f"I said /{v.texto}/ meaning '{intencao}'", 4, "falei")
+        return True
+
+    async def turno(self):
+        est = await self.mundo.ponte.estado(self.nome)
+        try:
+            d = await self.decidir(est)
+        except SemCota as e:
+            self.mundo.log(f"[{self.nome}] sem cota de LLM: {e}")
+            await asyncio.sleep(30)
+            return
+        except (ValueError, json.JSONDecodeError) as e:
+            self.mundo.log(f"[{self.nome}] resposta inválida do LLM: {e}")
+            return
+
+        for item in d.get("lexicon") or []:
+            try:
+                forma = ipa.normalizar(str(item["form"]))
+                escrita_ok = re.fullmatch(r"(G\d+|_)( (G\d+|_))*", forma or "")
+                if forma and (escrita_ok or ipa.validar(forma).valido):
+                    self.mundo.registro.lexico_atualizar(self.nome, forma, str(item.get("meaning", ""))[:200],
+                                                         float(item.get("confidence", 0.3)))
+            except (KeyError, TypeError, ValueError):
+                pass
+        if d.get("remember"):
+            self.lembrar(str(d["remember"])[:300], 6, "nota")
+
+        fala = (d.get("say") or "").strip()
+        if fala:
+            await self.falar(fala, str(d.get("say_intent", ""))[:200], est["posicao"])
+        self.mundo.log(f"[{self.nome}] pensa: {str(d.get('thought',''))[:140]}" + (f" | diz /{fala}/" if fala else ""))
+
+        bruta = d.get("action") or {"type": "wait"}
+        self.ultima_acao = json.dumps(bruta, ensure_ascii=False)
+        try:
+            res, ok = await self._executar(bruta, est)
+        except Exception as e:  # noqa: BLE001
+            res, ok = f"failed: {e}", False
+        acao = traduzir_acao(bruta) if bruta.get("type") in _MAPA else bruta
+        self.ultimo_resultado = str(res)[:200]
+        self.mundo.registro.acao(self.nome, acao, ok, res)
+        if not ok:
+            self.lembrar(f"I tried {self.ultima_acao} but {res}", 2, "falha")
+
+    async def _executar(self, bruta: dict, est: dict):
+        tipo = bruta.get("type")
+        esc = self.mundo.escrita
+        if tipo in ("invent_glyph", "write_sign"):
+            if not (self.mundo.escrita_liberada and esc):
+                return "you cannot do that yet", False
+            if tipo == "invent_glyph":
+                ok, r = esc.criar(self.nome, self.civ, bruta.get("bitmap"), str(bruta.get("meaning", "")))
+                if ok:
+                    self.glifos_vistos.add(int(r[1:]))
+                    self.lembrar(f"I invented the written symbol {r} meaning '{bruta.get('meaning','')}'", 6, "escrita")
+                    self.mundo.registro.lexico_atualizar(self.nome, r, str(bruta.get("meaning", ""))[:200], 0.9)
+                    return f"new symbol {r} created", True
+                return r, False
+            texto = esc.texto_de_ids(bruta.get("glyphs") or [])
+            if not texto:
+                return "unknown symbols: use only G<number> symbols that exist, and _ for space", False
+            r = await self.mundo.ponte.acao(self.nome, {"tipo": "escrever_placa", "texto": texto})
+            self.lembrar(f"I wrote a sign: {' '.join(map(str, bruta.get('glyphs')))}", 6, "escrita")
+            return r, True
+        return await self.mundo.ponte.acao(self.nome, traduzir_acao(bruta)), True
+
+    async def refletir(self):
+        """Reflexão estilo Smallville: tira conclusões das memórias e revisa o léxico."""
+        mems = self.mundo.registro.memorias(self.nome, 60)
+        if len(mems) < 8:
+            return
+        lex = self.mundo.registro.lexico(self.nome)[:60]
+        txt = "\n".join(f"- {m['texto']}" for m in mems[-60:])
+        lx = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty)"
+        msgs = [{"role": "system", "content": f"You are {self.nome}, a being with no inherited language, building one with your group through shared context. Think in English (private)."},
+                {"role": "user", "content": f"Your recent memories:\n{txt}\n\nYour lexicon (guesses):\n{lx}\n\n"
+                 "Reflect. Which sounds (or written symbols) seem to really mean something, given how others reacted? "
+                 "Which guesses were wrong? What patterns are emerging (word order, repeated parts, plural, questions)? "
+                 "What should you try next to be better understood? Answer ONLY JSON: "
+                 '{"insights": ["3 to 5 short high-level conclusions"], '
+                 '"lexicon": [{"form": "...", "meaning": "...", "confidence": 0.0-1.0}], "plan": "one sentence"}'}]
+        texto, prov = await self.mundo.llm.completar(msgs, nivel="profunda", max_tokens=900, temperatura=0.7)
+        self.mundo.registro.decisao(self.nome, prov, "reflexao", texto)
+        d = extrair_json(texto)
+        for i in (d.get("insights") or [])[:5]:
+            self.lembrar(f"(reflection) {str(i)[:300]}", 8, "reflexao")
+        if d.get("plan"):
+            self.lembrar(f"(plan) {str(d['plan'])[:300]}", 7, "plano")
+        for item in d.get("lexicon") or []:
+            try:
+                forma = ipa.normalizar(str(item["form"]))
+                if forma:
+                    self.mundo.registro.lexico_atualizar(self.nome, forma, str(item.get("meaning", ""))[:200],
+                                                         float(item.get("confidence", 0.3)))
+            except (KeyError, TypeError, ValueError):
+                pass
+        self.mundo.log(f"[{self.nome}] refletiu: {'; '.join(map(str, (d.get('insights') or [])[:2]))[:160]}")
+
+    async def viver(self):
+        while not self.mundo.encerrar.is_set():
+            await self.mundo.nao_pausado.wait()
+            # intervalo mínimo entre decisões: protege a cota gratuita de LLM
+            falta = self.mundo.intervalo_minimo - (time.monotonic() - self._ultimo_turno)
+            if falta > 0:
+                await asyncio.sleep(falta)
+            self._ultimo_turno = time.monotonic()
+            try:
+                await self.turno()
+                self.turnos += 1
+                if self.mundo.reflexao_cada and self.turnos % self.mundo.reflexao_cada == 0:
+                    await self.refletir()
+            except SemCota as e:
+                self.mundo.log(f"[{self.nome}] sem cota de LLM: {e}")
+                await asyncio.sleep(60)
+            except Exception as e:  # noqa: BLE001
+                self.mundo.log(f"[{self.nome}] erro no turno: {e}")
+                await asyncio.sleep(5)
+            # espera alguém falar ou o intervalo de "batimento"
+            self.acordar.clear()
+            try:
+                await asyncio.wait_for(self.acordar.wait(), timeout=self.mundo.intervalo)
+                await asyncio.sleep(1.5)  # junta falas em sequência
+            except asyncio.TimeoutError:
+                pass

@@ -1,0 +1,8 @@
+.env
+.venv/
+bridge/node_modules/
+dados/
+servidor/*
+!servidor/preparar_servidor.ps1
+__pycache__/
+.pytest_cache/

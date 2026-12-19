@@ -1,0 +1,66 @@
+# Configuração do experimento. Edite à vontade.
+
+servidor:
+  host: localhost
+  porta: 25565
+  versao: "1.21.11"
+  rcon_porta: 25575
+  rcon_senha: "troque-esta-senha"   # igual ao rcon.password do servidor/server.properties
+
+ponte:
+  url: ws://127.0.0.1:8765
+
+operador: ""            # SEU nome no Minecraft. Só você pode usar !pausar e !continuar no chat.
+raio_audicao: 24        # blocos: quem está mais longe não ouve
+intervalo_segundos: 45  # se nada acontecer, cada agente decide de novo a cada N segundos
+intervalo_minimo_segundos: 15  # nunca decide mais rápido que isso (economiza cota)
+pasta_dados: dados
+painel_porta: 8770
+reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "profunda")
+escrita_liberada: false      # libere pelo painel quando houver vocabulário falado estável
+# pasta_resourcepacks: ""    # opcional; por padrão usa %APPDATA%\.minecraft\resourcepacks
+
+# Duas civilizações separadas. Os nomes são só identificadores no jogo.
+civilizacoes:
+  - nome: A
+    spawn: {x: 0, y: 80, z: 0}
+    agentes: [ag_a1, ag_a2, ag_a3]
+  - nome: B
+    spawn: {x: 600, y: 80, z: 600}
+    agentes: [ag_b1, ag_b2, ag_b3]
+
+# Provedores gratuitos (API compatível com OpenAI). Só são usados os que têm chave no .env.
+# Os limites abaixo são conservadores; ajuste se o seu painel mostrar outros.
+# Nomes de modelo mudam: rode `python -m linguagem modelos` para ver os disponíveis.
+provedores:
+  gemini:
+    url: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+    chave_env: GEMINI_API_KEY
+    modelo: gemini-flash-latest
+    rpm: 10
+    rpd: 900
+  groq:
+    url: https://api.groq.com/openai/v1/chat/completions
+    chave_env: GROQ_API_KEY
+    modelo: openai/gpt-oss-120b
+    rpm: 25
+    rpd: 950
+    tpd: 190000
+  mistral:
+    url: https://api.mistral.ai/v1/chat/completions
+    chave_env: MISTRAL_API_KEY
+    modelo: mistral-small-latest
+    rpm: 2
+    rpd: 2500
+  cerebras:
+    url: https://api.cerebras.ai/v1/chat/completions
+    chave_env: CEREBRAS_API_KEY
+    modelo: gpt-oss-120b
+    rpm: 25
+    rpd: 1000
+  openrouter:
+    url: https://openrouter.ai/api/v1/chat/completions
+    chave_env: OPENROUTER_API_KEY
+    modelo: openrouter/free
+    rpm: 15
+    rpd: 45
