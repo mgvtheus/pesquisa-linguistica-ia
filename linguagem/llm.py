@@ -145,8 +145,11 @@ class Roteador:
             except httpx.HTTPStatusError as e:
                 cod = e.response.status_code
                 p._pausa_ate = time.monotonic() + (60 if cod == 429 else 20)
-                if cod in (401, 403):
+                if cod in (400, 401, 403, 404):
+                    # chave inválida ou modelo inexistente: desliga este provedor por 1 hora e avisa
                     p._pausa_ate = time.monotonic() + 3600
+                    print(f"[LLM] {p.nome} recusou ({cod}): {e.response.text[:200]} -> desativado por 1h. "
+                          f"Rode 'python -m linguagem testar-llm' / 'modelos'.", flush=True)
             except (httpx.TransportError, ValueError):
                 p._pausa_ate = time.monotonic() + 15
 
