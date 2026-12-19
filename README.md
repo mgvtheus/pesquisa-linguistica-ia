@@ -62,6 +62,8 @@ Para entrar no mundo, abra o Minecraft Java **1.21.11** → Multijogador → Adi
 
 **Para ver os glifos dentro do jogo:** em Opções → Pacotes de recursos, ative **escrita_agentes**. O arquivo é colocado lá sozinho. Depois de cada glifo novo, aperte **F3+T** para recarregar.
 
+**No celular, de qualquer lugar:** quando os agentes ligam, a janela deles mostra um link `https://….trycloudflare.com` (também fica em `dados\<rodada>\link_celular.txt` e na aba "Sistema" do painel). Abra no celular e entre com usuário `pesquisa` e a senha do arquivo `senha_painel.txt` (criada sozinha na primeira vez; troque se quiser). Usa o Cloudflare Tunnel (cloudflared, open-source e grátis, sem conta), baixado sozinho na primeira vez para a pasta `ferramentas`. O link muda a cada vez que os agentes são ligados. Para desligar: `acesso_celular: false` no `config.yaml`.
+
 **Para parar:** botão "Encerrar agentes" no painel. Depois digite `stop` na janela do servidor.
 
 ---

@@ -16,6 +16,7 @@ intervalo_segundos: 60  # se nada acontecer, cada agente decide de novo a cada N
 intervalo_minimo_segundos: 30  # nunca decide mais rápido que isso (economiza cota)
 pasta_dados: dados
 painel_porta: 8770
+acesso_celular: true    # cria um link https para abrir o painel no celular, de qualquer lugar (com senha)
 reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "profunda")
 escrita_liberada: false      # libere pelo painel quando houver vocabulário falado estável
 # pasta_resourcepacks: ""    # opcional; por padrão usa %APPDATA%\.minecraft\resourcepacks

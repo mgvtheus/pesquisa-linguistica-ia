@@ -8,3 +8,5 @@ __pycache__/
 .pytest_cache/
 chaves.txt
 rodada_atual.yaml
+senha_painel.txt
+ferramentas/

@@ -353,6 +353,10 @@ class Mundo:
             porta = self.cfg.get("painel_porta", 8770)
             iniciar_painel(self, porta)
             self.log(f"painel em http://127.0.0.1:{porta}")
+            if self.cfg.get("acesso_celular", True):
+                from .tunel import Tunel
+                self.tunel = Tunel(self.raiz, self.dados, porta, self.log)
+                self.tunel.iniciar()
         await self.iniciar()
         self.dificuldade(self.dificuldade_atual)
         asyncio.create_task(self._vigia_noite())
@@ -376,6 +380,8 @@ class Mundo:
             await asyncio.gather(*tarefas, return_exceptions=True)
             self.registro.db.execute("UPDATE execucoes SET fim=? WHERE id=?", (time.time(), self.execucao_id))
             self.registro.db.commit()
+            if getattr(self, "tunel", None):
+                self.tunel.parar()
             await self.ponte.fechar()
             await self.llm.fechar()
             self.log("LLM (uso de hoje):\n" + self.llm.resumo())

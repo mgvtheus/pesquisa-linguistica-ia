@@ -1,8 +1,11 @@
 """Painel web local (http://127.0.0.1:8770): botões e visão ao vivo do experimento."""
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import sqlite3
+import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +16,9 @@ HTML = (Path(__file__).parent / "painel.html")
 
 
 def iniciar_painel(mundo, porta: int = 8770):
+    from .tunel import senha_painel
+    senha = senha_painel(mundo.raiz)
+    esperado = "Basic " + base64.b64encode(f"pesquisa:{senha}".encode()).decode()
 
     def ler(sql, args=()):
         con = sqlite3.connect(f"file:{mundo.registro.caminho}?mode=ro", uri=True)
@@ -33,7 +39,23 @@ def iniciar_painel(mundo, porta: int = 8770):
             self.end_headers()
             self.wfile.write(b)
 
+        def _autorizado(self) -> bool:
+            """Quem vem pela internet (túnel da Cloudflare) precisa de usuário e senha; o próprio PC não."""
+            remoto = any(self.headers.get(h) for h in ("Cf-Ray", "Cf-Connecting-Ip", "X-Forwarded-For"))
+            if not remoto and self.client_address[0] in ("127.0.0.1", "::1"):
+                return True
+            if hmac.compare_digest(self.headers.get("Authorization", ""), esperado):
+                return True
+            time.sleep(1)  # freia quem tenta adivinhar
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Pesquisa linguistica", charset="UTF-8"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+
         def do_GET(self):
+            if not self._autorizado():
+                return
             p = self.path.split("?")[0]
             if p == "/":
                 b = HTML.read_bytes()
@@ -50,6 +72,7 @@ def iniciar_painel(mundo, porta: int = 8770):
                     "execucao": mundo.execucao_id,
                     "condicao": mundo.condicao,
                     "semente": mundo.semente,
+                    "link_celular": mundo.tunel.link if getattr(mundo, "tunel", None) else None,
                     "todos_agentes": [n for ns in mundo.todos_por_civ_cache().values() for n in ns],
                     "agentes": [{"nome": a.nome, "civ": a.civ, "turnos": a.turnos} for a in mundo.agentes.values()],
                     "uso_llm": mundo.llm.resumo(),
@@ -98,6 +121,8 @@ def iniciar_painel(mundo, porta: int = 8770):
                 self.send_error(404)
 
         def do_POST(self):
+            if not self._autorizado():
+                return
             p = self.path
             acoes = {
                 "/api/pausar": mundo.pausar,

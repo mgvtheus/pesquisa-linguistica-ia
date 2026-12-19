@@ -32,6 +32,19 @@
   .glifo { text-align:center; font-size:12px; color:var(--mut); width:96px; }
   canvas { image-rendering: pixelated; background:var(--bg); border:1px solid var(--bd); border-radius:6px; }
   pre { white-space:pre-wrap; font-size:13px; margin:0; }
+  .card { overflow-x:auto; }
+  nav { flex-wrap:wrap; }
+  @media (max-width: 700px) {
+    body { font-size:14px; }
+    header { position:static; padding:10px 12px; gap:8px; }
+    header button, header select { padding:8px 10px; font-size:13px; }
+    nav { padding:8px 12px 0; }
+    nav button { padding:6px 9px; font-size:13px; }
+    main { padding:10px 10px 30px; }
+    td, th { padding:5px 4px; font-size:13px; }
+    .ipa { font-size:16px; }
+    #bPack, #bExportar { display:none; }
+  }
 </style>
 </head>
 <body>
@@ -188,6 +201,9 @@ async function atualizar() {
   }
   if (aba === 'sistema') {
     const c = el('div', null, 'card');
+    c.appendChild(el('h3', 'Painel no celular'));
+    if (est.link_celular) { const a = el('a', est.link_celular); a.href = est.link_celular; c.appendChild(a); c.appendChild(el('p', 'Usuário: pesquisa · senha: arquivo senha_painel.txt na pasta do projeto. O link muda a cada vez que os agentes são ligados.', 'mut')); }
+    else c.appendChild(el('p', 'Link ainda não criado (ou acesso_celular: false no config.yaml).', 'mut'));
     c.appendChild(el('h3', 'Cotas de IA usadas hoje')); c.appendChild(el('pre', est.uso_llm));
     c.appendChild(el('h3', 'Agentes'));
     c.appendChild(tabela(['agente', 'civilização', 'turnos'], est.agentes.map(a => [a.nome, a.civ, String(a.turnos)])));
