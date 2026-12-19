@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import ipa
 
-TABELAS = ["execucoes", "enunciados", "ouvidos", "decisoes", "acoes", "eventos", "lexico", "memorias", "glifos"]
+TABELAS = ["execucoes", "enunciados", "ouvidos", "decisoes", "acoes", "eventos", "lexico", "memorias", "glifos", "conhecimento"]
 
 
 def _palavras_sig(s: str) -> set[str]:

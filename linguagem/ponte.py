@@ -61,7 +61,15 @@ class Ponte:
         return await self.pedir("estado", agente=agente, timeout=20)
 
     async def acao(self, agente, acao: dict):
-        return await self.pedir("acao", agente=agente, acao=acao)
+        try:
+            return await self.pedir("acao", agente=agente, acao=acao, timeout=90)
+        except ErroPonte as e:
+            if "sem resposta" in str(e):  # ação travou: manda parar
+                try:
+                    await self.pedir("acao", agente=agente, acao={"tipo": "parar"}, timeout=10)
+                except ErroPonte:
+                    pass
+            raise
 
     async def fechar(self):
         if self.ws:

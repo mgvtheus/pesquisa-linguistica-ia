@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import filtro, ipa
 from .agente import Agente
+from .conhecimento import Conhecimento
 from .escrita import Escrita
 from .llm import de_config
 from .ponte import Ponte
@@ -37,6 +38,10 @@ class Mundo:
             rp.append(Path(cfg["pasta_resourcepacks"]))
         self.escrita = Escrita(self.registro, dados, rp)
         self.raiz = raiz
+        import random
+        self.semente = int(cfg.get("semente", 42))
+        self.rng = random.Random(self.semente)
+        self.conhecimento = Conhecimento(self.registro, cfg.get("conhecimento", {}), self.semente)
         self.dados = dados
         self.execucao_id = None
         self.loop = None
@@ -70,6 +75,36 @@ class Mundo:
             if p.exists():
                 h.update(p.name.encode()); h.update(p.read_bytes())
         return h.hexdigest()[:16]
+
+    def viram_fabricar(self, autor, item: str, raio: float = 8):
+        """Quem estava perto de quem fabricou algo aprende como se faz."""
+        p = autor.ultima_pos
+        if not p:
+            return
+        for a in self.agentes.values():
+            if a is autor or not a.ultima_pos:
+                continue
+            q = a.ultima_pos
+            d = ((p["x"] - q["x"]) ** 2 + (p["y"] - q["y"]) ** 2 + (p["z"] - q["z"]) ** 2) ** 0.5
+            if d <= raio and self.conhecimento.aprender(a.nome, item, f"viu {autor.nome} fazer"):
+                a.lembrar(f"I watched {autor.nome} make {item}; now I know how", 7, "aprendizado")
+                self.registro.evento(a.nome, "aprendizado", {"item": item, "de": autor.nome})
+
+    def posicionar(self, civ: dict):
+        """Põe os agentes da civilização em terra firme perto do centro (nunca na água) e fixa o renascimento."""
+        if not self.rcon:
+            return
+        sp = civ.get("spawn") or {}
+        x, z = sp.get("x", 0), sp.get("z", 0)
+        tag = f"civ_{civ['nome']}"
+        for n in civ["agentes"]:
+            self.comando(f"tag {n} add {tag}")
+        for raio in (12, 32, 64, 128, 256):
+            r = self.comando(f"spreadplayers {x} {z} 2 {raio} false @a[tag={tag}]")
+            if r.lower().startswith("spread"):
+                break
+        for n in civ["agentes"]:
+            self.comando(f"execute as {n} at @s run spawnpoint @s ~ ~ ~")
 
     def liberar_escrita(self, valor: bool = True):
         self.escrita_liberada = valor
@@ -121,7 +156,10 @@ class Mundo:
             # Sons fora do IPA (ex.: português digitado) não existem neste mundo.
             if percebido and perto:
                 ag.ouvir(de, v.texto, dist)
-        elif ag and tipo in ("morte", "ferido", "expulso", "desconectado", "erro"):
+        elif ag and tipo == "perigo":
+            ag.lembrar(f"Danger: a {ev.get('mob')} came close ({ev.get('distancia')}m)", 6, "evento")
+            ag.acordar.set()
+        elif ag and tipo in ("morte", "ferido", "expulso", "desconectado", "erro", "reconectado"):
             self.registro.evento(ag.nome, tipo, ev)
             if tipo == "morte":
                 ag.lembrar("I died and woke up somewhere else. Everything I carried is gone.", 9, "evento")
@@ -141,12 +179,10 @@ class Mundo:
             for nome in civ["agentes"]:
                 await self.ponte.criar(nome, s["host"], s["porta"], s.get("versao"))
                 self.agentes[nome] = Agente(nome, civ["nome"], civ["agentes"], self)
-                sp = civ.get("spawn")
-                if sp and self.rcon:
-                    self.comando(f"tp {nome} {sp['x']} {sp['y']} {sp['z']}")
-                    self.comando(f"spawnpoint {nome} {sp['x']} {sp['y']} {sp['z']}")
+                self.conhecimento.iniciar(nome)
                 self.log(f"agente {nome} ({civ['nome']}) entrou no mundo")
                 await asyncio.sleep(1)
+            self.posicionar(civ)
 
     async def rodar(self, duracao_min: float | None = None, painel: bool = True):
         self.loop = asyncio.get_running_loop()

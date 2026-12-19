@@ -121,7 +121,23 @@ function acharEntidade(bot, alvo) {
   return e;
 }
 
+function finito(v) { return v && [v.x, v.y, v.z].every(Number.isFinite); }
+
+// Resolve o alvo de uma ação: jogador/mob ("alvo"), bloco ("bloco") ou coordenadas.
+function posicaoAlvo(bot, a) {
+  if (a.alvo) return acharEntidade(bot, a.alvo).position;
+  if (a.bloco) {
+    const b = bot.findBlock({ matching: x => x && (x.name === a.bloco || (a.bloco === 'log' && x.name.endsWith('_log'))), maxDistance: 48 });
+    if (!b) throw new Error(`não vejo ${a.bloco}`);
+    return b.position;
+  }
+  const v = new Vec3(Number(a.x), Number(a.y), Number(a.z));
+  if (!finito(v)) throw new Error('faltou dizer para onde (alvo, bloco ou x/y/z)');
+  return v;
+}
+
 async function ir(bot, alvoPos, perto = 2, ms = 60000) {
+  if (!finito(alvoPos)) throw new Error('destino inválido');
   bot.pathfinder.setGoal(null);
   await comTempo(bot.pathfinder.goto(new goals.GoalNear(alvoPos.x, alvoPos.y, alvoPos.z, perto)), ms, 'ir');
 }
@@ -133,15 +149,15 @@ async function executar(bot, a) {
       return 'dito';
 
     case 'ir_para': {
-      const destino = a.alvo ? acharEntidade(bot, a.alvo).position : new Vec3(a.x, a.y, a.z);
-      await ir(bot, destino, a.perto ?? 2);
+      await ir(bot, posicaoAlvo(bot, a), a.perto ?? 2);
       return estado(bot).posicao;
     }
 
     case 'explorar': {
       // anda numa direção aleatória (ou dada) por ~N blocos
-      const dist = a.distancia ?? 20;
-      const ang = a.direcao != null ? { north: 180, east: 90, south: 0, west: 270 }[a.direcao] * Math.PI / 180 : Math.random() * 2 * Math.PI;
+      const dist = Math.min(Math.max(Number(a.distancia) || 20, 4), 64);
+      const graus = { north: 180, northeast: 135, east: 90, southeast: 45, south: 0, southwest: 315, west: 270, northwest: 225 }[String(a.direcao).toLowerCase()];
+      const ang = graus != null ? graus * Math.PI / 180 : Math.random() * 2 * Math.PI;
       const p = bot.entity.position;
       const alvo = new Vec3(p.x + Math.sin(ang) * dist, p.y, p.z + Math.cos(ang) * dist);
       bot.pathfinder.setGoal(null);
@@ -157,13 +173,8 @@ async function executar(bot, a) {
 
     case 'olhar':
     case 'apontar': {
-      let pos;
-      if (a.alvo) pos = acharEntidade(bot, a.alvo).position.offset(0, 1.4, 0);
-      else if (a.bloco) {
-        const b = bot.findBlock({ matching: x => x && x.name === a.bloco, maxDistance: 32 });
-        if (!b) throw new Error(`não vejo ${a.bloco}`);
-        pos = b.position.offset(0.5, 0.5, 0.5);
-      } else pos = new Vec3(a.x, a.y, a.z);
+      let pos = posicaoAlvo(bot, a);
+      pos = a.alvo ? pos.offset(0, 1.4, 0) : pos.offset(0.5, 0.5, 0.5);
       await bot.lookAt(pos, true);
       if (a.tipo === 'apontar') { bot.swingArm('right'); await bot.waitForTicks(6); bot.swingArm('right'); }
       return 'ok';
@@ -186,7 +197,7 @@ async function executar(bot, a) {
       const achados = bot.findBlocks({ matching: ids, maxDistance: 48, count: qtd });
       if (!achados.length) throw new Error(`não há ${a.bloco} por perto`);
       const alvos = achados.map(p => bot.blockAt(p)).filter(Boolean);
-      await comTempo(bot.collectBlock.collect(alvos, { ignoreNoPath: true }), 120000, 'coletar');
+      await comTempo(bot.collectBlock.collect(alvos, { ignoreNoPath: true }), 60000, 'coletar').catch(e => { bot.pathfinder.setGoal(null); throw e; });
       return `coletado ${alvos.length} ${a.bloco}`;
     }
 
@@ -228,23 +239,21 @@ async function executar(bot, a) {
     }
 
     case 'craftar': {
-      // Aceita nomes genéricos: "planks" vira <madeira que eu tenho>_planks, etc.
-      let nome = a.item;
-      if (!bot.registry.itemsByName[nome] || ['planks', 'oak_planks', 'log', 'wood'].includes(nome)) {
-        const madeira = bot.inventory.items().map(i => i.name).find(n => n.endsWith('_log'));
-        if (madeira && /planks|wood/.test(nome)) nome = madeira.replace('_log', '_planks');
-        else if (bot.registry.itemsByName['oak_' + nome]) nome = 'oak_' + nome;
-      }
-      const item = bot.registry.itemsByName[nome];
-      if (!item) throw new Error(`item desconhecido ${a.item}`);
+      // "itens": nomes candidatos (ex.: oak_planks, spruce_planks...); usa o primeiro que der para fazer.
+      const candidatos = (a.itens && a.itens.length ? a.itens : [a.item]).filter(n => bot.registry.itemsByName[n]);
+      if (!candidatos.length) throw new Error(`item desconhecido ${a.item}`);
       const mesa = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 32 });
-      let receitas = bot.recipesFor(item.id, null, 1, null);
-      let usarMesa = null;
-      if (!receitas.length && mesa) { receitas = bot.recipesFor(item.id, null, 1, mesa); usarMesa = mesa; }
-      if (!receitas.length) throw new Error(`não posso fazer ${nome} agora (faltam materiais${mesa ? '' : ' ou uma crafting_table por perto'})`);
-      if (usarMesa) await ir(bot, usarMesa.position, 2, 30000);
-      await bot.craft(receitas[0], Math.min(a.quantidade ?? 1, 16), usarMesa);
-      return `fiz ${nome}`;
+      for (const nome of candidatos) {
+        const item = bot.registry.itemsByName[nome];
+        let receitas = bot.recipesFor(item.id, null, 1, null);
+        let usarMesa = null;
+        if (!receitas.length && mesa) { receitas = bot.recipesFor(item.id, null, 1, mesa); usarMesa = mesa; }
+        if (!receitas.length) continue;
+        if (usarMesa) await ir(bot, usarMesa.position, 2, 30000);
+        await bot.craft(receitas[0], Math.min(a.quantidade ?? 1, 16), usarMesa);
+        return { feito: nome };
+      }
+      throw new Error(`não dá para fazer ${a.item} agora (faltam materiais${mesa ? '' : ', ou uma crafting_table por perto'})`);
     }
 
     case 'colocar': {
@@ -303,6 +312,16 @@ async function executar(bot, a) {
       return 'ok';
     }
 
+    case 'craftaveis': {
+      // Itens que dá para fabricar AGORA com o inventário (e mesa de trabalho próxima).
+      const mesa = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 6 });
+      const out = [];
+      for (const it of Object.values(bot.registry.itemsByName)) {
+        if (bot.recipesFor(it.id, null, 1, null).length || (mesa && bot.recipesFor(it.id, null, 1, mesa).length)) out.push(it.name);
+      }
+      return out;
+    }
+
     case 'parar':
       bot.pathfinder.setGoal(null);
       bot.clearControlStates();
@@ -319,7 +338,56 @@ async function executar(bot, a) {
 
 // ---------------- bots ----------------
 
+// Instintos: reflexos automáticos de qualquer corpo vivo, sem passar pela IA.
+// (nadar para a superfície, comer com fome, revidar ataques, fugir de creeper)
+const HOSTIS = new Set(['zombie', 'husk', 'drowned', 'skeleton', 'stray', 'spider', 'cave_spider', 'creeper',
+  'witch', 'slime', 'phantom', 'zombie_villager', 'pillager', 'enderman', 'silverfish', 'bogged']);
+
+function instintos(bot, agente) {
+  let comendo = false, ultimoGolpe = 0, ultimoAviso = 0;
+  bot.on('physicsTick', () => {
+    // nadar: na água, segura "pular" para subir e respirar
+    const naAgua = bot.entity.isInWater || (bot.oxygenLevel !== undefined && bot.oxygenLevel < 20);
+    if (naAgua) bot.setControlState('jump', true);
+    else if (bot._nadando) bot.setControlState('jump', false);
+    bot._nadando = naAgua;
+  });
+  const timer = setInterval(async () => {
+    if (!bot.entity) return;
+    // comer quando estiver com fome
+    if (!comendo && bot.food <= 14) {
+      const comida = bot.inventory.items().find(i => bot.registry.foodsByName[i.name] && !['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish'].includes(i.name));
+      if (comida) {
+        comendo = true;
+        try { await bot.equip(comida, 'hand'); await comTempo(bot.consume(), 5000, 'comer'); } catch { }
+        comendo = false;
+      }
+    }
+    // perigo por perto
+    const mob = bot.nearestEntity(e => e.type === 'hostile' || HOSTIS.has(e.name));
+    if (!mob) return;
+    const d = mob.position.distanceTo(bot.entity.position);
+    if (mob.name === 'creeper' && d < 7) {
+      const longe = bot.entity.position.plus(bot.entity.position.minus(mob.position).normalize().scaled(10));
+      bot.pathfinder.setGoal(new goals.GoalNearXZ(longe.x, longe.z, 2));
+    } else if (d < 3.5 && Date.now() - ultimoGolpe > 650) {
+      ultimoGolpe = Date.now();
+      try { await bot.lookAt(mob.position.offset(0, mob.height * 0.8, 0), true); bot.attack(mob); } catch { }
+    }
+    if (d < 10 && Date.now() - ultimoAviso > 15000) {
+      ultimoAviso = Date.now();
+      emitir({ evento: 'perigo', agente, mob: mob.name, distancia: Number(d.toFixed(1)), t: Date.now() });
+    }
+  }, 500);
+  bot.once('end', () => clearInterval(timer));
+}
+
+const params = new Map();   // agente -> parâmetros de conexão (para reconectar)
+const removidos = new Set();
+
 function criarBot(p) {
+  params.set(p.agente, p);
+  removidos.delete(p.agente);
   return new Promise((resolve, reject) => {
     if (bots.has(p.agente)) return resolve('já existe');
     const bot = mineflayer.createBot({
@@ -338,8 +406,11 @@ function criarBot(p) {
       const mov = new Movements(bot);
       mov.canDig = true;
       mov.allow1by1towers = true;
+      mov.allowSprinting = true;
+      mov.liquidCost = 6; // evita atravessar água
       bot.pathfinder.setMovements(mov);
       bots.set(p.agente, bot);
+      instintos(bot, p.agente);
       pronto = true;
       resolve('criado');
     });
@@ -352,11 +423,20 @@ function criarBot(p) {
     });
     bot.on('death', () => emitir({ evento: 'morte', agente: p.agente, t: Date.now() }));
     bot.on('entityHurt', e => { if (e === bot.entity) emitir({ evento: 'ferido', agente: p.agente, vida: bot.health, t: Date.now() }); });
-    bot.on('playerCollect', (coletor, item) => {
+    bot.on('playerCollect', (coletor) => {
       if (coletor === bot.entity) emitir({ evento: 'pegou_item', agente: p.agente, t: Date.now() });
     });
-    bot.on('kicked', motivo => emitir({ evento: 'expulso', agente: p.agente, motivo: String(motivo) }));
-    bot.on('end', () => { bots.delete(p.agente); emitir({ evento: 'desconectado', agente: p.agente }); });
+    bot.on('kicked', motivo => emitir({ evento: 'expulso', agente: p.agente, motivo: typeof motivo === 'string' ? motivo : JSON.stringify(motivo) }));
+    bot.on('end', motivo => {
+      if (bots.get(p.agente) === bot) bots.delete(p.agente);
+      emitir({ evento: 'desconectado', agente: p.agente, motivo: String(motivo) });
+      // reconecta sozinho, a não ser que o orquestrador tenha removido o agente
+      if (pronto && !removidos.has(p.agente)) {
+        setTimeout(() => criarBot(params.get(p.agente))
+          .then(() => emitir({ evento: 'reconectado', agente: p.agente }))
+          .catch(e => emitir({ evento: 'erro', agente: p.agente, erro: 'reconexão falhou: ' + e })), 5000);
+      }
+    });
     bot.on('error', err => { if (!pronto) reject(err); else emitir({ evento: 'erro', agente: p.agente, erro: String(err) }); });
   });
 }
@@ -378,7 +458,7 @@ wss.on('connection', ws => {
       if (!bot) throw new Error(`agente ${msg.agente} não existe`);
       if (msg.cmd === 'estado') return responder(true, estado(bot));
       if (msg.cmd === 'acao') return responder(true, await executar(bot, msg.acao));
-      if (msg.cmd === 'remover') { bot.quit(); bots.delete(msg.agente); return responder(true, 'removido'); }
+      if (msg.cmd === 'remover') { removidos.add(msg.agente); bot.quit(); bots.delete(msg.agente); return responder(true, 'removido'); }
       throw new Error(`comando desconhecido ${msg.cmd}`);
     } catch (e) {
       responder(false, e);

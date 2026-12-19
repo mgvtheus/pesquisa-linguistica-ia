@@ -20,13 +20,24 @@ reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "pr
 escrita_liberada: false      # libere pelo painel quando houver vocabulário falado estável
 # pasta_resourcepacks: ""    # opcional; por padrão usa %APPDATA%\.minecraft\resourcepacks
 
-# Duas civilizações separadas. Os nomes são só identificadores no jogo.
+semente: 42   # sorteios (conhecimentos extras, descobertas) reprodutíveis
+
+# O que os agentes sabem fabricar ao nascer. Todos sabem o "basico"; cada um sabe
+# também alguns "extras" sorteados (diferentes entre si). O resto eles descobrem
+# experimentando ou aprendem uns com os outros (vendo fazer ou recebendo o objeto).
+conhecimento:
+  basico: [planks, stick, crafting_table]
+  extras: [wooden_pickaxe, wooden_axe, wooden_sword, wooden_shovel, torch, chest, wooden_door,
+           furnace, stone_pickaxe, stone_axe, bowl, ladder, wooden_slab, boat]
+  extras_por_agente: 3
+
+# Duas civilizações separadas. "spawn" é o centro; cada uma nasce em terra firme perto dele. Os nomes são só identificadores no jogo.
 civilizacoes:
   - nome: A
-    spawn: {x: 0, y: 80, z: 0}
+    spawn: {x: 0, z: 0}
     agentes: [ag_a1, ag_a2, ag_a3]
   - nome: B
-    spawn: {x: 600, y: 80, z: 600}
+    spawn: {x: 600, z: 600}
     agentes: [ag_b1, ag_b2, ag_b3]
 
 # Provedores gratuitos (API compatível com OpenAI). Só são usados os que têm chave no .env.

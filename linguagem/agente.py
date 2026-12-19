@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from . import filtro, ipa
+from .conhecimento import canon, concretos
 from .llm import SemCota, extrair_json
 
 ACOES_DOC = """Available actions (pick exactly one per turn, as JSON in "action"):
@@ -28,7 +29,8 @@ ACOES_DOC = """Available actions (pick exactly one per turn, as JSON in "action"
 - {"type":"give","target":"<player name>","item":"<item name>","amount":1}
 - {"type":"drop","item":"<item name>","amount":1}
 - {"type":"pick_up_items"}
-- {"type":"craft","item":"<item name>","amount":1}
+- {"type":"craft","item":"<item name>","amount":1}   (only things you know how to make; see the list below)
+- {"type":"experiment"}   (tinker with the materials you carry, near a crafting table if you have one: you may discover how to make something new)
 - {"type":"place","item":"<block item name>"}
 - {"type":"eat"}
 - {"type":"equip","item":"<item name>"}
@@ -73,6 +75,13 @@ LANGUAGE RULES (the core of your existence):
 - Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong; update them with evidence. Prefer reusing sounds you have used before for the same thing: consistency is how others learn.
 - Short utterances (1 to 4 words) are easier for others to learn.
 
+YOUR BODY'S INSTINCTS (automatic, you do not need to choose them):
+- In water you swim up to breathe. When hungry and carrying food, you eat. You strike back at monsters that come close, and you run from creepers.
+WHAT YOU KNOW ABOUT THE WORLD (only the basics, like anyone born here):
+- Hitting trees gives wood (logs). Animals and berries are food. Night brings monsters: stay together, light and walls help. Deep water and lava kill.
+- You know how to make only the things in your list below. Anything else must be discovered (experiment) or learned by watching others make it or receiving it.
+  Others may know things you don't: teaching each other matters, and that needs communication.
+
 LIFE:
 - You live with your group ({grupo}). Survive, get food, shelter, tools, and cooperate. Other groups may exist far away.
 - You are curious, social and you want to be understood.
@@ -101,6 +110,7 @@ class Agente:
     rejeicoes: list[str] = field(default_factory=list)
     _ultimo_turno: float = -1e9
     glifos_vistos: set = field(default_factory=set)
+    ultima_pos: dict | None = None
     turnos: int = 0
 
     # ---------- memória ----------
@@ -167,7 +177,8 @@ class Agente:
             conhecidos = sorted(set(meus) | self.glifos_vistos)[-12:]
             if conhecidos:
                 escrita_txt = "\n\nWRITTEN SYMBOLS YOU KNOW (shapes):\n" + self.mundo.escrita.formas(conhecidos)
-        usuario = (f"NOW:\n{percep}\n\nSOUNDS YOU HEARD RECENTLY:\n{ouvidos}\n\n"
+        saber = ", ".join(self.mundo.conhecimento.lista(self.nome)) or "nothing yet"
+        usuario = (f"NOW:\n{percep}\n\nTHINGS YOU KNOW HOW TO MAKE: {saber}\n\nSOUNDS YOU HEARD RECENTLY:\n{ouvidos}\n\n"
                    f"YOUR PRIVATE LEXICON (guesses):\n{lex_txt}\n\nRELEVANT MEMORIES:\n{memorias}\n\n"
                    f"Last action: {self.ultima_acao} -> {self.ultimo_resultado}{escrita_txt}\n{rej}\nWhat do you do now?")
         msgs = [{"role": "system", "content": SISTEMA.format(nome=self.nome, grupo=", ".join(self.grupo), acoes=acoes)},
@@ -235,6 +246,36 @@ class Agente:
 
     async def _executar(self, bruta: dict, est: dict):
         tipo = bruta.get("type")
+        self.ultima_pos = est.get("posicao")
+        con = self.mundo.conhecimento
+        if tipo == "craft":
+            item = str(bruta.get("item", ""))
+            if not con.sabe(self.nome, item):
+                return f"you don't know how to make {item} yet (experiment, or learn from someone who knows)", False
+            r = await self.mundo.ponte.acao(self.nome, {"tipo": "craftar", "item": item, "itens": concretos(item),
+                                                        "quantidade": bruta.get("amount", 1)})
+            self.mundo.viram_fabricar(self, item)
+            return f"made {r.get('feito', item)}", True
+        if tipo == "experiment":
+            possiveis = await self.mundo.ponte.acao(self.nome, {"tipo": "craftaveis"})
+            novos = sorted({canon(x) for x in possiveis} - set(con.lista(self.nome)))
+            if not novos:
+                return "you tinker with your materials but nothing new comes out (try other materials or a crafting table)", True
+            item = self.mundo.rng.choice(novos)
+            r = await self.mundo.ponte.acao(self.nome, {"tipo": "craftar", "item": item, "itens": concretos(item), "quantidade": 1})
+            con.aprender(self.nome, item, "descobriu sozinho")
+            self.lembrar(f"By experimenting I discovered how to make {item}!", 8, "descoberta")
+            self.mundo.registro.evento(self.nome, "descoberta", {"item": item})
+            self.mundo.viram_fabricar(self, item)
+            return f"discovered how to make {item} (made {r.get('feito', item)})", True
+        if tipo == "give":
+            if str(bruta.get("target")) == self.nome:
+                return "you cannot give something to yourself", False
+            r = await self.mundo.ponte.acao(self.nome, traduzir_acao(bruta))
+            outro = self.mundo.agentes.get(str(bruta.get("target")))
+            if outro and con.aprender(outro.nome, str(bruta.get("item", "")), f"recebeu de {self.nome}"):
+                outro.lembrar(f"{self.nome} gave me {bruta.get('item')}; now I understand how it is made", 7, "aprendizado")
+            return r, True
         esc = self.mundo.escrita
         if tipo in ("invent_glyph", "write_sign"):
             if not (self.mundo.escrita_liberada and esc):
