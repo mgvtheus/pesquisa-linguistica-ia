@@ -54,7 +54,7 @@ Para entrar no mundo, abra o Minecraft Java **1.21.11** → Multijogador → Adi
 - **⬇ Exportar dados:** gera CSVs e métricas em `dados\export_...`.
 - **Abas:** falas (com o que cada agente *quis dizer*), léxicos (o que cada um *acha* que cada som significa), escrita (os glifos), métricas e uso das cotas.
 
-**No chat do jogo:** `!pausar`, `!continuar`, `!escrita`. O resto que você escrever só é "ouvido" pelos agentes se for IPA válido e não for uma língua existente. Português digitado não existe para eles.
+**No chat do jogo:** `!pausar`, `!continuar`, `!escrita`. O resto que você escrever só é "ouvido" pelos agentes que estiverem a até 24 blocos (`raio_audicao`), e só se for IPA válido e não for uma língua existente. Português digitado não existe para eles. Depois de cada fala sua aparece uma linha cinza, só para você, dizendo quem ouviu ou por que ninguém entendeu. Letras simples (`ga na`, `ku ti`) já são IPA. Para símbolos especiais, copie de https://ipa.typeit.org/full/.
 
 **Para ver os glifos dentro do jogo:** em Opções → Pacotes de recursos, ative **escrita_agentes**. O arquivo é colocado lá sozinho. Depois de cada glifo novo, aperte **F3+T** para recarregar.
 

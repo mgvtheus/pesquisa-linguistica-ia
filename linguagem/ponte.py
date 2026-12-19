@@ -13,9 +13,12 @@ class ErroPonte(Exception):
 
 
 class Ponte:
-    def __init__(self, url: str, ao_evento: Callable[[dict], Awaitable[None]]):
+    def __init__(self, url: str, ao_evento: Callable[[dict], Awaitable[None]],
+                 ao_reconectar: Callable[[], Awaitable[None]] | None = None):
         self.url = url
         self.ao_evento = ao_evento
+        self.ao_reconectar = ao_reconectar
+        self.fechando = False
         self.ws = None
         self._id = 0
         self._pendentes: dict[int, asyncio.Future] = {}
@@ -24,7 +27,8 @@ class Ponte:
     async def conectar(self, tentativas: int = 30):
         for i in range(tentativas):
             try:
-                self.ws = await websockets.connect(self.url, max_size=2**22)
+                # sem ping: uma pausa longa do Node não derruba a ligação
+                self.ws = await websockets.connect(self.url, max_size=2**22, ping_interval=None)
                 break
             except OSError:
                 if i == tentativas - 1:
@@ -33,18 +37,44 @@ class Ponte:
         self._tarefa = asyncio.create_task(self._ler())
 
     async def _ler(self):
-        async for raw in self.ws:
-            msg = json.loads(raw)
-            if "evento" in msg:
-                asyncio.create_task(self.ao_evento(msg))
-            elif msg.get("id") in self._pendentes:
-                self._pendentes.pop(msg["id"]).set_result(msg)
+        try:
+            async for raw in self.ws:
+                msg = json.loads(raw)
+                if "evento" in msg:
+                    asyncio.create_task(self.ao_evento(msg))
+                elif msg.get("id") in self._pendentes:
+                    self._pendentes.pop(msg["id"]).set_result(msg)
+        except websockets.ConnectionClosed:
+            pass
+        # ligação caiu: falha os pedidos pendentes e tenta religar (a ponte pode ter reiniciado)
+        for f in self._pendentes.values():
+            if not f.done():
+                f.set_exception(ErroPonte("ponte desconectada"))
+        self._pendentes.clear()
+        if self.fechando:
+            return
+        print("ponte desconectada; tentando religar...", flush=True)
+        while not self.fechando:
+            try:
+                self.ws = await websockets.connect(self.url, max_size=2**22, ping_interval=None)
+                break
+            except OSError:
+                await asyncio.sleep(3)
+        if self.fechando:
+            return
+        self._tarefa = asyncio.create_task(self._ler())
+        if self.ao_reconectar:
+            await self.ao_reconectar()
 
     async def pedir(self, cmd: str, timeout: float = 180, **kw):
         self._id += 1
         fut = asyncio.get_running_loop().create_future()
         self._pendentes[self._id] = fut
-        await self.ws.send(json.dumps({"id": self._id, "cmd": cmd, **kw}, ensure_ascii=False))
+        try:
+            await self.ws.send(json.dumps({"id": self._id, "cmd": cmd, **kw}, ensure_ascii=False))
+        except websockets.ConnectionClosed:
+            self._pendentes.pop(self._id, None)
+            raise ErroPonte("ponte desconectada")
         try:
             r = await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError:
@@ -72,5 +102,6 @@ class Ponte:
             raise
 
     async def fechar(self):
+        self.fechando = True
         if self.ws:
             await self.ws.close()

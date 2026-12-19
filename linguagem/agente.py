@@ -73,7 +73,8 @@ LANGUAGE RULES (the core of your existence):
 - NEVER speak words or sentences of existing languages, and never encode English (or any language) into IPA. Invent your own sounds.
 - Nobody understands your sounds at first, and you do not understand theirs. Meaning must be BUILT together through shared context: point at things, give items, gesture, repeat a sound while showing something, and watch what others do after hearing a sound.
 - Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong; update them with evidence. Prefer reusing sounds you have used before for the same thing: consistency is how others learn.
-- Short utterances (1 to 4 words) are easier for others to learn.
+- Short utterances (1 to 4 words) are easier for others to learn. Once some sounds are shared, COMBINE them to say new things (e.g. "danger + tree" or "give + wood").
+- Pointing while speaking ("point_at") is free and is the best way to teach a word. Do not waste whole turns only pointing: use your action to live (gather, build, eat, make tools, explore).
 
 YOUR BODY'S INSTINCTS (automatic, you do not need to choose them):
 - In water you swim up to breathe. When hungry and carrying food, you eat. You strike back at monsters that come close, and you run from creepers.
@@ -92,6 +93,7 @@ Answer ONLY with a JSON object:
 {{"thought": "your private reasoning in English (short)",
  "say": "IPA utterance, or empty string to stay silent",
  "say_intent": "what you mean by it, in English (private, for your own memory)",
+ "point_at": "name of a player, mob or block you point at WHILE speaking (free, does not use your action), or empty",
  "action": {{...one action...}},
  "lexicon": [{{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}}],
  "remember": "one short sentence worth remembering, or empty"}}"""
@@ -132,9 +134,10 @@ class Agente:
         return [f"- {m['texto']}" for m in melhores]
 
     # ---------- percepção ----------
-    def ouvir(self, de: str, texto: str, distancia):
-        self.ouvidos.append((time.time(), de, texto, distancia))
-        self.lembrar(f"{de} made the sounds /{texto}/ (distance {distancia} blocks)", 5, "ouvido")
+    def ouvir(self, de: str, texto: str, distancia, apontando: str | None = None):
+        extra = f", pointing at {apontando}" if apontando else ""
+        self.ouvidos.append((time.time(), de, texto, distancia, apontando))
+        self.lembrar(f"{de} made the sounds /{texto}/{extra} (distance {distancia} blocks)", 5, "ouvido")
         self.acordar.set()
 
     def _descrever(self, est: dict) -> str:
@@ -160,7 +163,8 @@ class Agente:
     # ---------- decisão ----------
     async def decidir(self, est: dict):
         agora = time.time()
-        ouvidos = "\n".join(f"- {int(agora - t)}s ago, {de} ({d}m away): /{tx}/" for t, de, tx, d in self.ouvidos) or "- (silence)"
+        ouvidos = "\n".join(f"- {int(agora - t)}s ago, {de} ({d}m away): /{tx}/" + (f" while pointing at {ap}" if ap else "")
+                             for t, de, tx, d, ap in self.ouvidos) or "- (silence)"
         lex = self.mundo.registro.lexico(self.nome)[:40]
         lex_txt = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty: you know no sounds yet)"
         percep = self._descrever(est)
@@ -228,8 +232,18 @@ class Agente:
             self.lembrar(str(d["remember"])[:300], 6, "nota")
 
         fala = (d.get("say") or "").strip()
+        alvo = str(d.get("point_at") or "").strip()
+        if alvo and fala:
+            nomes = {e["nome"] for e in est.get("entidades", [])}
+            gesto = {"tipo": "apontar", "alvo": alvo} if alvo in nomes else {"tipo": "apontar", "bloco": alvo}
+            try:
+                await self.mundo.ponte.acao(self.nome, gesto)
+                self.mundo.gestos[self.nome] = (time.time(), alvo)  # quem estiver perto vê o gesto
+            except Exception:  # noqa: BLE001
+                pass
         if fala:
-            await self.falar(fala, str(d.get("say_intent", ""))[:200], est["posicao"])
+            intencao = str(d.get("say_intent", ""))[:200] + (f" [pointing at {alvo}]" if alvo else "")
+            await self.falar(fala, intencao, est["posicao"])
         self.mundo.log(f"[{self.nome}] pensa: {str(d.get('thought',''))[:140]}" + (f" | diz /{fala}/" if fala else ""))
 
         bruta = d.get("action") or {"type": "wait"}

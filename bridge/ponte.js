@@ -316,7 +316,9 @@ async function executar(bot, a) {
       // Itens que dá para fabricar AGORA com o inventário (e mesa de trabalho próxima).
       const mesa = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 6 });
       const out = [];
-      for (const it of Object.values(bot.registry.itemsByName)) {
+      for (const id of Object.keys(bot.registry.recipes || {})) {
+        const it = bot.registry.items[id];
+        if (!it) continue;
         if (bot.recipesFor(it.id, null, 1, null).length || (mesa && bot.recipesFor(it.id, null, 1, mesa).length)) out.push(it.name);
       }
       return out;
@@ -397,6 +399,8 @@ function criarBot(p) {
       version: p.versao || false,
       auth: 'offline',
       hideErrors: false,
+      viewDistance: 'tiny',      // só os chunks em volta: economiza muita memória com vários bots
+      checkTimeoutInterval: 60000,
     });
     bot.loadPlugin(pathfinder);
     bot.loadPlugin(collectBlock);
@@ -445,6 +449,11 @@ function criarBot(p) {
 
 const wss = new WebSocketServer({ host: '127.0.0.1', port: PORTA_WS });
 wss.on('connection', ws => {
+  if (socket && socket.readyState === 1) {
+    console.log('já existe um orquestrador conectado; recusando o segundo');
+    ws.close(4000, 'já existe um orquestrador conectado');
+    return;
+  }
   socket = ws;
   console.log('orquestrador conectado');
   ws.on('message', async raw => {
@@ -466,3 +475,9 @@ wss.on('connection', ws => {
   });
 });
 console.log(`ponte ouvindo em ws://127.0.0.1:${PORTA_WS}`);
+process.on('uncaughtException', e => console.error('erro não tratado (continuando):', e));
+process.on('unhandledRejection', e => console.error('promessa rejeitada (continuando):', e));
+setInterval(() => {
+  const mb = Math.round(process.memoryUsage().heapUsed / 1e6);
+  if (mb > 1500) console.warn(`memória da ponte alta: ${mb} MB`);
+}, 60000);

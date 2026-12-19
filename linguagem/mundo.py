@@ -24,7 +24,7 @@ class Mundo:
         dados = raiz / cfg.get("pasta_dados", "dados")
         self.registro = Registro(dados / "mundo.sqlite")
         self.llm = de_config(cfg["provedores"], dados)
-        self.ponte = Ponte(cfg["ponte"]["url"], self._evento)
+        self.ponte = Ponte(cfg["ponte"]["url"], self._evento, self._ponte_voltou)
         s = cfg["servidor"]
         self.rcon = RCON(s["host"], s["rcon_porta"], s["rcon_senha"]) if s.get("rcon_senha") else None
         self.raio = cfg.get("raio_audicao", 24)
@@ -50,6 +50,8 @@ class Mundo:
         self.encerrar = asyncio.Event()
         self.agentes: dict[str, Agente] = {}
         self._vistos: dict[tuple, float] = {}
+        self.gestos: dict[str, tuple[float, str]] = {}
+        self._retorno: dict[tuple, dict] = {}  # falante -> (quando, para onde apontou)
 
     def log(self, msg: str):
         print(time.strftime("%H:%M:%S"), msg, flush=True)
@@ -149,13 +151,28 @@ class Mundo:
             if not ag:
                 return
             v = ipa.validar(texto)
-            percebido = v.valido and filtro.verificar(v.texto).permitido
+            f = filtro.verificar(v.texto) if v.valido else None
+            percebido = v.valido and f.permitido
             dist = ev.get("distancia")
             perto = dist is not None and dist <= self.raio
             self.registro.ouvido(ag.nome, de, texto, dist, percebido and perto)
+            if de not in self.agentes:  # humano falando: dá um retorno só para ele
+                chave = (de, texto)
+                novo = chave not in self._retorno
+                self._retorno.setdefault(chave, {"ouviram": set(), "motivo": None})
+                r = self._retorno[chave]
+                if not v.valido:
+                    r["motivo"] = "não é IPA (" + (v.motivo or "") + (": " + "".join(v.invalidos) if v.invalidos else "") + ")"
+                elif not f.permitido:
+                    r["motivo"] = f"parece uma língua existente ({f.lingua})"
+                elif perto:
+                    r["ouviram"].add(ag.nome)
+                if novo:
+                    asyncio.get_running_loop().call_later(1.5, self._dar_retorno, chave)
             # Sons fora do IPA (ex.: português digitado) não existem neste mundo.
             if percebido and perto:
-                ag.ouvir(de, v.texto, dist)
+                g = self.gestos.get(de)
+                ag.ouvir(de, v.texto, dist, g[1] if g and time.time() - g[0] < 6 else None)
         elif ag and tipo == "perigo":
             ag.lembrar(f"Danger: a {ev.get('mob')} came close ({ev.get('distancia')}m)", 6, "evento")
             ag.acordar.set()
@@ -168,6 +185,32 @@ class Mundo:
                 ag.acordar.set()
             else:
                 self.log(f"[{ag.nome}] {tipo}: {ev}")
+
+    def _dar_retorno(self, chave):
+        """Mensagem cinza, só para o humano, dizendo quem ouviu o que ele falou."""
+        r = self._retorno.pop(chave, None)
+        if not r or not self.rcon:
+            return
+        de = chave[0]
+        if r["motivo"]:
+            txt = f"(ninguém entende isso como som: {r['motivo']})"
+        elif r["ouviram"]:
+            txt = "(ouviram: " + ", ".join(sorted(r["ouviram"])) + ")"
+        else:
+            txt = f"(nenhum agente a menos de {self.raio} blocos para ouvir)"
+        self.comando('tellraw ' + de + ' ' + json.dumps({"text": txt, "color": "gray", "italic": True}, ensure_ascii=False))
+
+    async def _ponte_voltou(self):
+        """A ponte reiniciou: recria os bots e reposiciona."""
+        s = self.cfg["servidor"]
+        self.log("ponte de volta; recriando os bots")
+        for civ in self.cfg["civilizacoes"]:
+            for nome in civ["agentes"]:
+                try:
+                    await self.ponte.criar(nome, s["host"], s["porta"], s.get("versao"))
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"não consegui recriar {nome}: {e}")
+                await asyncio.sleep(1)
 
     # ---------- ciclo ----------
     async def iniciar(self):
