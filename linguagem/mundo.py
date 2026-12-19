@@ -51,7 +51,9 @@ class Mundo:
         self.agentes: dict[str, Agente] = {}
         self._vistos: dict[tuple, float] = {}
         self.gestos: dict[str, tuple[float, str]] = {}
-        self._retorno: dict[tuple, dict] = {}  # falante -> (quando, para onde apontou)
+        self._retorno: dict[tuple, dict] = {}
+        self.dificuldade_atual = cfg.get("dificuldade", "easy")
+        self.pular_noites = bool(cfg.get("pular_noites", False))  # falante -> (quando, para onde apontou)
 
     def log(self, msg: str):
         print(time.strftime("%H:%M:%S"), msg, flush=True)
@@ -147,6 +149,12 @@ class Mundo:
                     self.continuar()
                 elif c in ("escrita", "liberar escrita"):
                     self.liberar_escrita(True)
+                elif c in ("pacifico", "pacífico", "facil", "fácil", "normal", "dificil", "difícil"):
+                    self.dificuldade({"pacifico": "peaceful", "pacífico": "peaceful", "facil": "easy", "fácil": "easy",
+                                      "normal": "normal", "dificil": "hard", "difícil": "hard"}[c])
+                elif c in ("noites", "pular noites"):
+                    self.pular_noites = not self.pular_noites
+                    self.log("pular noites: " + ("sim" if self.pular_noites else "não"))
                 return
             if not ag:
                 return
@@ -185,6 +193,26 @@ class Mundo:
                 ag.acordar.set()
             else:
                 self.log(f"[{ag.nome}] {tipo}: {ev}")
+
+    def dificuldade(self, nivel: str):
+        if nivel in ("peaceful", "easy", "normal", "hard"):
+            self.dificuldade_atual = nivel
+            self.comando(f"difficulty {nivel}")
+            self.registro.evento("mundo", "dificuldade", {"nivel": nivel})
+            self.log(f"dificuldade: {nivel}")
+
+    async def _vigia_noite(self):
+        """Se pular_noites estiver ligado, a noite vira dia logo que começa."""
+        while not self.encerrar.is_set():
+            await asyncio.sleep(20)
+            if self.pular_noites and self.nao_pausado.is_set():
+                r = self.comando("time query daytime")
+                try:
+                    t = int(r.strip().split()[-1])
+                except (ValueError, IndexError):
+                    continue
+                if 12600 < t < 23400:
+                    self.comando("time set day")
 
     def _dar_retorno(self, chave):
         """Mensagem cinza, só para o humano, dizendo quem ouviu o que ele falou."""
@@ -239,6 +267,8 @@ class Mundo:
             iniciar_painel(self, porta)
             self.log(f"painel em http://127.0.0.1:{porta}")
         await self.iniciar()
+        self.dificuldade(self.dificuldade_atual)
+        asyncio.create_task(self._vigia_noite())
         self.log("LLM:\n" + self.llm.resumo())
         tarefas = [asyncio.create_task(a.viver()) for a in self.agentes.values()]
         try:

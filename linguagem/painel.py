@@ -46,6 +46,8 @@ def iniciar_painel(mundo, porta: int = 8770):
                 self._json({
                     "pausado": not mundo.nao_pausado.is_set(),
                     "escrita_liberada": mundo.escrita_liberada,
+                    "dificuldade": mundo.dificuldade_atual,
+                    "pular_noites": mundo.pular_noites,
                     "execucao": mundo.execucao_id,
                     "agentes": [{"nome": a.nome, "civ": a.civ, "turnos": a.turnos} for a in mundo.agentes.values()],
                     "uso_llm": mundo.llm.resumo(),
@@ -85,6 +87,10 @@ def iniciar_painel(mundo, porta: int = 8770):
                 "/api/escrita/liberar": lambda: mundo.liberar_escrita(True),
                 "/api/escrita/bloquear": lambda: mundo.liberar_escrita(False),
                 "/api/encerrar": mundo.encerrar.set,
+                "/api/dificuldade/peaceful": lambda: mundo.dificuldade("peaceful"),
+                "/api/dificuldade/easy": lambda: mundo.dificuldade("easy"),
+                "/api/dificuldade/normal": lambda: mundo.dificuldade("normal"),
+                "/api/noites": lambda: setattr(mundo, "pular_noites", not mundo.pular_noites),
             }
             if p in acoes:
                 mundo.loop.call_soon_threadsafe(acoes[p])

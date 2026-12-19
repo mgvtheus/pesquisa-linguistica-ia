@@ -12,6 +12,7 @@
   header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--bd); background:var(--card); position:sticky; top:0; }
   h1 { font-size:17px; margin:0 12px 0 0; }
   .estado { font-weight:600; padding:3px 10px; border-radius:99px; background:var(--bd); }
+  select { font:inherit; padding:6px 8px; border-radius:8px; border:1px solid var(--bd); background:var(--card); color:var(--tx); }
   button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--bd); background:var(--card); color:var(--tx); cursor:pointer; }
   button.pri { background:var(--ac); color:#fff; border-color:var(--ac); }
   button:hover { filter:brightness(1.05); }
@@ -40,6 +41,8 @@
   <button class="pri" id="bPausar">⏸ Pausar</button>
   <button class="pri" id="bContinuar">▶ Continuar</button>
   <button id="bEscrita">✍ Liberar escrita</button>
+  <select id="sDif" title="Monstros"><option value="peaceful">Sem monstros</option><option value="easy">Fácil</option><option value="normal">Normal</option></select>
+  <button id="bNoites">🌙 Pular noites: não</button>
   <button id="bExportar">⬇ Exportar dados</button>
   <button id="bPack">Baixar fonte dos glifos</button>
   <button id="bEncerrar">⏹ Encerrar agentes</button>
@@ -67,6 +70,8 @@ async function post(url) { const r = await fetch(url, { method: 'POST' }); retur
 $('#bPausar').addEventListener('click', () => post('/api/pausar').then(atualizar));
 $('#bContinuar').addEventListener('click', () => post('/api/continuar').then(atualizar));
 $('#bEscrita').addEventListener('click', () => post(est.escrita_liberada ? '/api/escrita/bloquear' : '/api/escrita/liberar').then(atualizar));
+$('#sDif').addEventListener('change', e => post('/api/dificuldade/' + e.target.value).then(atualizar));
+$('#bNoites').addEventListener('click', () => post('/api/noites').then(atualizar));
 $('#bExportar').addEventListener('click', async () => { const r = await post('/api/exportar'); alert('Dados exportados em:\n' + r.pasta); });
 $('#bPack').addEventListener('click', () => { location.href = '/escrita_agentes.zip'; });
 $('#bEncerrar').addEventListener('click', () => { if (confirm('Encerrar os agentes? O servidor continua ligado.')) post('/api/encerrar'); });
@@ -95,6 +100,8 @@ async function atualizar() {
   try { est = await (await fetch('/api/estado')).json(); } catch { $('#estado').textContent = 'desconectado'; return; }
   $('#estado').textContent = est.pausado ? '⏸ pausado' : '▶ rodando';
   $('#bEscrita').textContent = est.escrita_liberada ? '✍ Bloquear escrita' : '✍ Liberar escrita';
+  if (document.activeElement !== $('#sDif')) $('#sDif').value = est.dificuldade;
+  $('#bNoites').textContent = '🌙 Pular noites: ' + (est.pular_noites ? 'sim' : 'não');
   const sec = $('#' + aba); sec.replaceChildren();
 
   if (aba === 'falas') {
