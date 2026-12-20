@@ -127,7 +127,10 @@ class Evidencia:
             elif tipo in ("look", "point") and alvo == p["falante"]:
                 como = f"only looked at {p['falante']} (attention, not understanding)"
             elif p["apontado"] and alvo and (alvo == p["apontado"] or alvo in p["apontado"] or p["apontado"] in alvo):
-                como = f"acted on what was pointed at ({p['apontado']})"
+                if tipo in ("look", "point"):  # olhar para o apontado = atenção conjunta, ainda não entendimento
+                    como = f"only looked at what was pointed at ({p['apontado']})"
+                else:
+                    como = f"acted on what was pointed at ({p['apontado']})"
             elif minhas & set(ipa.palavras(p["texto"])):
                 como = "repeated the sound"
             # Só ação sobre o REFERENTE prova entendimento (entregar, agir no apontado). Ir até quem chamou vale meio.
