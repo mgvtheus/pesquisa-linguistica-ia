@@ -185,6 +185,7 @@ async function executar(bot, a) {
       if (t === 'pular') { bot.setControlState('jump', true); await bot.waitForTicks(8); bot.setControlState('jump', false); }
       else if (t === 'agachar') { for (let i = 0; i < 3; i++) { bot.setControlState('sneak', true); await bot.waitForTicks(4); bot.setControlState('sneak', false); await bot.waitForTicks(4); } }
       else if (t === 'acenar') { for (let i = 0; i < 4; i++) { bot.swingArm('right'); await bot.waitForTicks(4); } }
+      else if (t === 'acenar_cabeça') { const y = bot.entity.yaw; for (const d of [0.6, -0.3, 0.6, 0]) { await bot.look(y, d, true); await bot.waitForTicks(3); } }
       else if (t === 'balançar_cabeça') { const y = bot.entity.yaw; for (const d of [0.5, -0.5, 0.5, 0]) { await bot.look(y + d, 0, true); await bot.waitForTicks(3); } }
       return t;
     }

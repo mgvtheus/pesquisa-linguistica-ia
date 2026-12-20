@@ -18,7 +18,8 @@ pasta_dados: dados
 painel_porta: 8770
 acesso_celular: true    # cria um link https para abrir o painel no celular, de qualquer lugar (com senha)
 reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "profunda")
-escrita_liberada: false      # libere pelo painel quando houver vocabulário falado estável
+escrita_liberada: false      # também dá para liberar pelo painel
+escrita_automatica: {ativo: true, palavras: 5}   # libera sozinha quando todos de um grupo têm 5 sons com confiança >= 0,6
 # pasta_resourcepacks: ""    # opcional; por padrão usa %APPDATA%\.minecraft\resourcepacks
 
 dificuldade: peaceful   # peaceful (sem monstros), easy, normal. Pacífico no começo: morrer apaga o inventário e corta as conversas. Também muda no painel ou com !pacifico / !facil no chat

@@ -11,6 +11,7 @@ Tudo vai para a tabela `reacoes`, que também serve de métrica (inclusive na co
 """
 from __future__ import annotations
 
+import re
 import time
 from collections import deque
 
@@ -22,6 +23,9 @@ TETO = 0.95
 PISO = 0.05
 SOBE = 0.1
 DESCE = 0.07
+INIBE = 0.05     # inibição lateral: concorrentes perdem isto quando uma forma dá certo
+ENTENDI = 0.03   # aceno de "entendi" sem ação compatível: sinal fraco (pode ser só educação)
+CONFUSO = 0.1    # cara de "não entendi": sinal forte de fracasso
 VALIDADE = 180  # s: depois disso, a fala ouvida não é mais julgada
 
 
@@ -62,6 +66,29 @@ class Evidencia:
                 nova = max(PISO, min(l["confianca"] + delta, self.teto(agente, f)))
                 self.m.registro.lexico_atualizar(agente, f, l["significado"], round(nova, 3))
 
+    @staticmethod
+    def _sig(s: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z]+", (s or "").lower()) if len(w) > 3}
+
+    def _inibir(self, agente: str, texto: str):
+        """Naming game: quando uma forma dá certo, as OUTRAS formas do agente para o mesmo significado enfraquecem."""
+        lex = self.m.registro.lexico(agente)
+        ws = set(ipa.palavras(texto))
+        vencedoras = [l for l in lex if l["forma"] == texto or l["forma"] in ws]
+        alvo = set().union(*(self._sig(l["significado"]) for l in vencedoras)) if vencedoras else set()
+        if not alvo:
+            return
+        nomes = {l["forma"] for l in vencedoras}
+        for l in lex:
+            if l["forma"] not in nomes and self._sig(l["significado"]) & alvo:
+                nova = max(PISO, l["confianca"] - INIBE)
+                self.m.registro.lexico_atualizar(agente, l["forma"], l["significado"], round(nova, 3))
+
+    def _adotar(self, ouvinte: str, texto: str, significado: str):
+        """Quem entendeu pelo contexto guarda a forma do falante (se ainda não tem), com a confiança inicial."""
+        if self.m.registro.lexico_confianca(ouvinte, texto) is None:
+            self.m.registro.lexico_atualizar(ouvinte, texto, significado[:200], INICIAL)
+
     # ---------- falas e reações ----------
     def falou(self, falante: str, texto: str, intencao: str):
         self._intencoes[(falante, texto)] = (time.time(), intencao)
@@ -73,7 +100,7 @@ class Evidencia:
         self.pendentes.setdefault(ouvinte, []).append(
             {"t": time.time(), "falante": falante, "texto": texto, "apontado": apontando, "intencao": intencao})
 
-    def julgar(self, ouvinte, inicio_turno: float, acao: dict, fala: str):
+    def julgar(self, ouvinte, inicio_turno: float, acao: dict, fala: str, reacao: str = ""):
         """Chamado no fim do turno de quem ouviu: a ação e a fala dele combinam com o que ouviu?"""
         lista = self.pendentes.get(ouvinte.nome) or []
         agora = time.time()
@@ -101,18 +128,44 @@ class Evidencia:
                 como = f"acted on what was pointed at ({p['apontado']})"
             elif minhas & set(ipa.palavras(p["texto"])):
                 como = "repeated the sound"
+            contexto = como is not None and como != "repeated the sound"
+            if como is None and reacao == "nod":
+                como = "nodded (says they understood)"
             reagiu = como is not None
+            if reacao == "confused":
+                como, reagiu = "looked confused (did not understand)", False
             self.m.registro.db.execute(
                 "INSERT INTO reacoes (t,falante,ouvinte,civ,texto,intencao,apontado,reagiu,como) VALUES (?,?,?,?,?,?,?,?,?)",
-                (agora, p["falante"], ouvinte.nome, ouvinte.civ, p["texto"], p["intencao"], p["apontado"], int(reagiu),
+                (agora, p["falante"], ouvinte.nome, ouvinte.civ, p["texto"], p["intencao"], p["apontado"],
+                 int(reagiu and not como.startswith("nodded")),  # métrica: só reação de comportamento
                  como or f"did something else ({tipo})"))
             self.m.registro.db.commit()
             if not self.m.controle:
-                self._ajustar(p["falante"], p["texto"], SOBE if reagiu else -DESCE)
+                if reacao == "confused":
+                    delta = -CONFUSO
+                elif como and como.startswith("nodded"):
+                    delta = ENTENDI
+                else:
+                    delta = SOBE if reagiu else -DESCE
+                self._ajustar(p["falante"], p["texto"], delta)
+                if reagiu and delta >= SOBE:
+                    self._inibir(p["falante"], p["texto"])
                 if como == "repeated the sound":
                     self._ajustar(ouvinte.nome, p["texto"], SOBE / 2)
-            txt = (f"/{p['texto']}/ → {ouvinte.nome} {como}" if reagiu
-                   else f"/{p['texto']}/ → {ouvinte.nome} heard it but did not react to it ({tipo})")
+                if contexto and reacao != "confused":
+                    if p["apontado"]:
+                        sig = f"something about {p['apontado']} (learned from {p['falante']} pointing)"
+                    elif tipo == "give":
+                        sig = f"{p['falante']} asking for something (I gave {acao.get('item')})"
+                    else:
+                        sig = f"{p['falante']} calling me / wanting me near"
+                    self._adotar(ouvinte.nome, p["texto"], sig)
+            if reagiu:
+                txt = f"/{p['texto']}/ → {ouvinte.nome} {como}"
+            elif reacao == "confused":
+                txt = f"/{p['texto']}/ → {ouvinte.nome} looked confused: they did NOT understand"
+            else:
+                txt = f"/{p['texto']}/ → {ouvinte.nome} heard it but did not react to it ({tipo})"
             self.retorno.setdefault(p["falante"], deque(maxlen=5)).append(txt)
             falante = self.m.agentes.get(p["falante"])
             if falante:

@@ -310,6 +310,32 @@ class Mundo:
                     self.log("▶  a cota de IA voltou: continuando")
                     self.continuar()
 
+    def vocabulario_estavel(self, civ: str, minimo_conf: float = 0.6) -> list[str]:
+        """Formas que TODOS os membros ativos da civilização têm no léxico com confiança >= minimo_conf."""
+        membros = [n for n in self.grupo(civ) if n in self.agentes]
+        if len(membros) < 2:
+            return []
+        conjuntos = []
+        for n in membros:
+            conjuntos.append({l["forma"] for l in self.registro.lexico(n) if l["confianca"] >= minimo_conf})
+        return sorted(set.intersection(*conjuntos))
+
+    async def _vigia_escrita(self):
+        """Libera a escrita sozinho quando alguma civilização tem um vocabulário falado estável."""
+        cfg = self.cfg.get("escrita_automatica") or {}
+        if not cfg.get("ativo", True) or self.controle:
+            return
+        minimo = int(cfg.get("palavras", 5))
+        while not self.encerrar.is_set() and not self.escrita_liberada:
+            await asyncio.sleep(300)
+            for civ in self.civs:
+                v = self.vocabulario_estavel(civ)
+                if len(v) >= minimo:
+                    self.log(f"✍  civilização {civ} tem {len(v)} sons compartilhados ({' '.join(v[:8])}): liberando a escrita")
+                    self.registro.evento("mundo", "escrita_automatica", {"civ": civ, "formas": v})
+                    self.liberar_escrita(True)
+                    break
+
     def dificuldade(self, nivel: str):
         if nivel in ("peaceful", "easy", "normal", "hard"):
             self.dificuldade_atual = nivel
@@ -391,6 +417,7 @@ class Mundo:
         self.dificuldade(self.dificuldade_atual)
         asyncio.create_task(self._vigia_noite())
         asyncio.create_task(self._vigia_cota())
+        asyncio.create_task(self._vigia_escrita())
         self.log(f"condição: {self.condicao} · semente {self.semente} · dados em {self.dados}")
         self.log("LLM:\n" + self.llm.resumo())
         self._tarefas = [asyncio.create_task(a.viver()) for a in self.agentes.values()]

@@ -24,7 +24,7 @@ ACOES_DOC = """Available actions (pick exactly one per turn, as JSON in "action"
 - {"type":"follow","target":"<player name>"}
 - {"type":"look","target":"<player name>"} / {"type":"look","block":"<block name>"}
 - {"type":"point","target":"<player name>"} / {"type":"point","block":"<block name>"}   (look + move arm: a pointing gesture others can see)
-- {"type":"gesture","gesture":"jump|crouch|wave|shake_head"}
+- {"type":"gesture","gesture":"jump|crouch|wave|shake_head|nod"}
 - {"type":"collect","block":"<block name, or 'log' for any wood>","amount":3}
 - {"type":"give","target":"<player name>","item":"<item name>","amount":1}
 - {"type":"drop","item":"<item name>","amount":1}
@@ -52,7 +52,7 @@ _MAPA = {"wait": "esperar", "explore": "explorar", "go_to": "ir_para", "follow":
 _CAMPOS = {"seconds": "segundos", "direction": "direcao", "distance": "distancia", "target": "alvo",
            "block": "bloco", "amount": "quantidade", "item": "item", "gesture": "gesto",
            "x": "x", "y": "y", "z": "z"}
-_GESTOS = {"jump": "pular", "crouch": "agachar", "wave": "acenar", "shake_head": "balançar_cabeça"}
+_GESTOS = {"jump": "pular", "crouch": "agachar", "wave": "acenar", "shake_head": "balançar_cabeça", "nod": "acenar_cabeça"}
 
 
 def _pos(p) -> str:
@@ -81,6 +81,8 @@ LANGUAGE RULES (the core of your existence):
 - Nobody understands your sounds at first, and you do not understand theirs. Meaning must be BUILT together through shared context: point at things, give items, gesture, repeat a sound while showing something, and watch what others do after hearing a sound.
 {regra_lexico}Prefer reusing sounds you have used before for the same thing: consistency is how others learn.
 - Short utterances (1 to 4 words) are easier for others to learn. Once some sounds are shared, COMBINE them to say new things (e.g. "danger + tree" or "give + wood").
+- When someone makes a sound to you, react visibly ("react"): nod if you understood, look confused if not. Speakers need this to know if their sounds work. When a listener looks confused, try again differently (point, show the thing, simplify).
+- Reuse the sounds your group already uses (listed below) for the same things: shared sounds are how a language forms.
 - Pointing while speaking ("point_at") is free and is the best way to teach a word. Do not waste whole turns only pointing: use your action to live (gather, build, eat, make tools, explore).
 
 YOUR BODY'S INSTINCTS (automatic, you do not need to choose them):
@@ -101,6 +103,7 @@ Answer ONLY with a JSON object:
  "say": "IPA utterance, or empty string to stay silent",
  "say_intent": "what you mean by it, in English (private, for your own memory)",
  "point_at": "name of a player, mob or block you point at WHILE speaking (free, does not use your action), or empty",
+ "react": "your visible reaction to the last sound someone made to you: \"nod\" if you understood it, \"confused\" if you did not, or empty (free)",
  "action": {{...one action...}},
 {json_lexico} "remember": "one short sentence worth remembering, or empty"}}"""
 
@@ -211,6 +214,9 @@ class Agente:
         if retorno:
             extra += f"\nWHAT LISTENERS DID AFTER YOUR RECENT SOUNDS (judge if you were understood):\n{retorno}\n"
         extra += self._grupo_txt(est)
+        sons = self._sons_do_grupo()
+        if sons:
+            extra += f"\nSOUNDS YOUR GROUP USES MOST (heard in the world; meanings unknown unless you worked them out):\n{sons}\n"
         percep = self._descrever(est)
         memorias = "\n".join(self.recuperar(percep + " " + ouvidos)) or "- (none)"
         rej = ""
@@ -294,6 +300,15 @@ class Agente:
                 self.mundo.gestos[self.nome] = (time.time(), alvo)  # quem estiver perto vê o gesto
             except Exception:  # noqa: BLE001
                 pass
+        reacao = str(d.get("react") or "").strip().lower()
+        if reacao in ("nod", "confused") and self.ouvidos:
+            try:
+                await self.mundo.ponte.acao(self.nome, {"tipo": "gesto", "gesto": "acenar_cabeça" if reacao == "nod" else "balançar_cabeça"})
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            reacao = ""
+        self._reacao = reacao
         if fala:
             intencao = str(d.get("say_intent", ""))[:200] + (f" [pointing at {alvo}]" if alvo else "")
             await self.falar(fala, intencao, est["posicao"])
@@ -314,7 +329,7 @@ class Agente:
         self.ultimo_resultado = str(res)[:200]
         self.mundo.registro.acao(self.nome, acao, ok, res)
         try:
-            self.mundo.evidencia.julgar(self, inicio, bruta, fala)
+            self.mundo.evidencia.julgar(self, inicio, bruta, fala, getattr(self, "_reacao", ""))
         except Exception as e:  # noqa: BLE001
             self.mundo.log(f"[{self.nome}] erro ao julgar reações: {e}")
         if not ok:
@@ -337,6 +352,28 @@ class Agente:
         if d.get("remember"):
             linhas.append(f"- **Guardou na memória:** {d['remember']}")
         self.diario("\n".join(linhas))
+
+    def _sons_do_grupo(self, n: int = 8) -> str:
+        """Formas mais usadas pelos outros do grupo nas últimas falas, com o que foi apontado (público)."""
+        from collections import Counter, defaultdict
+        rows = self.mundo.registro.db.execute(
+            "SELECT agente, texto, intencao FROM enunciados WHERE aceito=1 AND civ=? AND agente<>? ORDER BY id DESC LIMIT 150",
+            (self.civ, self.nome)).fetchall()
+        cont, quem, onde = Counter(), defaultdict(set), defaultdict(Counter)
+        for ag, tx, it in rows:
+            m = re.search(r"\[pointing at ([^\]]+)\]", it or "")
+            for w in set(ipa.palavras(tx)):
+                cont[w] += 1
+                quem[w].add(ag)
+                if m:
+                    onde[w][m.group(1)] += 1
+        linhas = []
+        for w, c in cont.most_common(n):
+            if c < 2:
+                break
+            ctx = ", ".join(f"pointing at {o}" for o, _ in onde[w].most_common(2))
+            linhas.append(f"- /{w}/ ({c}x, by {', '.join(sorted(quem[w]))}{'; ' + ctx if ctx else ''})")
+        return "\n".join(linhas)
 
     def _grupo_pos(self) -> list[tuple[str, dict]]:
         return [(n, self.mundo.agentes[n].ultima_pos) for n in self.mundo.grupo(self.civ)
