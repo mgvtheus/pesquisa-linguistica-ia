@@ -25,7 +25,7 @@ class Mundo:
         self.cfg = cfg
         dados = raiz / cfg.get("pasta_dados", "dados")
         self.registro = Registro(dados / "mundo.sqlite")
-        self.llm = de_config(cfg["provedores"], dados)
+        self.llm = de_config(cfg["provedores"], raiz / "dados")  # cota é do dia, não da rodada: contador único
         self.ponte = Ponte(cfg["ponte"]["url"], self._evento, self._ponte_voltou)
         s = cfg["servidor"]
         self.rcon = RCON(s["host"], s["rcon_porta"], s["rcon_senha"]) if s.get("rcon_senha") else None

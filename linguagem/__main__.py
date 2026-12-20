@@ -164,7 +164,7 @@ def main(argv=None):
         return
 
     from .llm import de_config
-    llm = de_config(cfg["provedores"], dados)
+    llm = de_config(cfg["provedores"], RAIZ / "dados")
 
     async def _llm():
         try:
