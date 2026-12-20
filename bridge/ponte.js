@@ -421,7 +421,7 @@ function criarBot(p) {
       bot.tool.equipForBlock = (bloco, op = {}, cb) => equipar(bloco, { ...op, getFromChest: false }, cb);
       // Limites do cálculo de caminho: sem eles, cada bot pode montar uma busca enorme
       // (milhões de nós) e a ponte fica sem memória. Com vários bots, cada um pensa pouco por tick.
-      bot.pathfinder.thinkTimeout = 2500;  // ms no total para achar um caminho
+      bot.pathfinder.thinkTimeout = 4000;  // ms no total para achar um caminho
       bot.pathfinder.tickTimeout = 8;      // ms por tick (6 bots x 8 ms cabem em um tick de 50 ms)
       bot.pathfinder.searchRadius = 72;    // blocos a partir de onde está
       bots.set(p.agente, bot);

@@ -210,6 +210,11 @@ class Agente:
                       "Learn their sounds by listening and watching what they do and point at, and use them.\n")
         if self.desafio:
             extra += f"\nYOUR CURRENT NEED: {self.desafio['texto']}\n"
+        chamados = self.mundo.evidencia.chamados(self.nome)
+        if chamados:
+            inv = ", ".join(f"{i['item']} x{i['qtd']}" for i in est["inventario"]) or "nothing"
+            extra += (f"\nSOMEONE IS ADDRESSING YOU (you carry: {inv}):\n{chamados}\n"
+                      "If you think they want something you have, give it; if you don't understand, react \"confused\".\n")
         retorno = self.mundo.evidencia.resumo(self.nome)
         if retorno:
             extra += f"\nWHAT LISTENERS DID AFTER YOUR RECENT SOUNDS (judge if you were understood):\n{retorno}\n"

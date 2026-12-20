@@ -122,13 +122,18 @@ class Evidencia:
             como = None
             if tipo == "give" and alvo == p["falante"]:
                 como = f"gave {acao.get('item')} to {p['falante']}"
-            elif tipo in ("follow", "go_to", "look", "point") and alvo == p["falante"]:
-                como = f"turned to / went to {p['falante']}"
+            elif tipo in ("follow", "go_to") and alvo == p["falante"]:
+                como = f"went to {p['falante']}"
+            elif tipo in ("look", "point") and alvo == p["falante"]:
+                como = f"only looked at {p['falante']} (attention, not understanding)"
             elif p["apontado"] and alvo and (alvo == p["apontado"] or alvo in p["apontado"] or p["apontado"] in alvo):
                 como = f"acted on what was pointed at ({p['apontado']})"
             elif minhas & set(ipa.palavras(p["texto"])):
                 como = "repeated the sound"
-            contexto = como is not None and como != "repeated the sound"
+            # Só ação sobre o REFERENTE prova entendimento (entregar, agir no apontado). Ir até quem chamou vale meio.
+            # Olhar e repetir mostram atenção, não compreensão: registrados, mas não mudam a confiança.
+            neutro = como is not None and (como == "repeated the sound" or como.startswith("only looked"))
+            contexto = como is not None and not neutro
             if como is None and reacao == "nod":
                 como = "nodded (says they understood)"
             reagiu = como is not None
@@ -137,7 +142,7 @@ class Evidencia:
             self.m.registro.db.execute(
                 "INSERT INTO reacoes (t,falante,ouvinte,civ,texto,intencao,apontado,reagiu,como) VALUES (?,?,?,?,?,?,?,?,?)",
                 (agora, p["falante"], ouvinte.nome, ouvinte.civ, p["texto"], p["intencao"], p["apontado"],
-                 int(reagiu and not como.startswith("nodded")),  # métrica: só reação de comportamento
+                 int(reagiu and contexto),  # métrica: só ação compatível com o referente (ou ir até quem chamou)
                  como or f"did something else ({tipo})"))
             self.m.registro.db.commit()
             if not self.m.controle:
@@ -145,13 +150,15 @@ class Evidencia:
                     delta = -CONFUSO
                 elif como and como.startswith("nodded"):
                     delta = ENTENDI
+                elif neutro:
+                    delta = 0.0
+                elif como and como.startswith("went to"):
+                    delta = SOBE / 2
                 else:
                     delta = SOBE if reagiu else -DESCE
                 self._ajustar(p["falante"], p["texto"], delta)
-                if reagiu and delta >= SOBE:
+                if delta >= SOBE:
                     self._inibir(p["falante"], p["texto"])
-                if como == "repeated the sound":
-                    self._ajustar(ouvinte.nome, p["texto"], SOBE / 2)
                 if contexto and reacao != "confused":
                     if p["apontado"]:
                         sig = f"something about {p['apontado']} (learned from {p['falante']} pointing)"
@@ -160,7 +167,9 @@ class Evidencia:
                     else:
                         sig = f"{p['falante']} calling me / wanting me near"
                     self._adotar(ouvinte.nome, p["texto"], sig)
-            if reagiu:
+            if neutro:
+                txt = f"/{p['texto']}/ → {ouvinte.nome} {como}; no sign they understood WHAT you meant"
+            elif reagiu:
                 txt = f"/{p['texto']}/ → {ouvinte.nome} {como}"
             elif reacao == "confused":
                 txt = f"/{p['texto']}/ → {ouvinte.nome} looked confused: they did NOT understand"
@@ -170,6 +179,26 @@ class Evidencia:
             falante = self.m.agentes.get(p["falante"])
             if falante:
                 falante.diario(f"- *reação:* {txt}")
+
+    def chamados(self, ouvinte: str) -> str:
+        """Falas recentes em que alguém apontou PARA este agente: provavelmente querem algo dele."""
+        agora = time.time()
+        linhas = [f"- {p['falante']} pointed at you while saying /{p['texto']}/ ({int(agora - p['t'])}s ago)"
+                  for p in self.pendentes.get(ouvinte, []) if p["apontado"] == ouvinte and agora - p["t"] < 120]
+        return "\n".join(linhas[-3:])
+
+    def teste(self, falante: str, ouvinte: str, texto: str, alvo: str, acerto: bool):
+        """Jogo de referência: o teste de compreensão também ensina (como o guessing game de Steels)."""
+        if self.m.controle:
+            return
+        self._ajustar(falante, texto, SOBE if acerto else -DESCE)
+        if acerto:
+            self._inibir(falante, texto)
+            self._ajustar(ouvinte, texto, SOBE)
+        else:
+            self._ajustar(ouvinte, texto, -SOBE)
+        # como no guessing game, no fim o falante "mostra" o referente: o ouvinte fica sabendo
+        self._adotar(ouvinte, texto, f"{alvo} (shown by {falante})")
 
     def resumo(self, agente: str) -> str:
         r = self.retorno.get(agente)

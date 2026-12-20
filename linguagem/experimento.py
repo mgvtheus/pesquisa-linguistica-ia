@@ -120,6 +120,12 @@ class Experimento:
                    (time.time(), tipo, falante, ouvinte.nome, civ_f, ouvinte.civ, palavra, alvo,
                     json.dumps(opcoes), escolha, acerto, texto[:500]))
         db.commit()
+        if tipo == "mesma_civ":
+            self.m.evidencia.teste(falante, ouvinte.nome, palavra, alvo, bool(acerto))
+            ouvinte.lembrar(f"When {falante} said /{palavra}/, I guessed {escolha or 'nothing'}; they showed me it meant {alvo}.",
+                            7, "aprendizado")
+            ouvinte.diario(f"### {time.strftime('%H:%M:%S')} · JOGO DE REFERÊNCIA: /{palavra}/ de {falante} — "
+                           f"chutou {escolha or '?'}, era {alvo} ({'acertou' if acerto else 'errou'})")
         self.m.log(f"[teste] {tipo}: /{palavra}/ de {falante} (= {alvo}) → {ouvinte.nome} escolheu {escolha} "
                    f"{'✓' if acerto else '✗'} (acaso: 20%)")
 
