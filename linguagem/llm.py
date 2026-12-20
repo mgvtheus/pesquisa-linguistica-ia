@@ -106,6 +106,14 @@ class Roteador:
                 return 60 - (agora - p._janela_tok[0][0]) + 0.05
         return 0.0
 
+    def tem_cota(self, nivel: str = "rapida") -> bool:
+        """Algum provedor ainda tem cota hoje para esse nível?"""
+        if self.uso["dia"] != _hoje():
+            return bool(self.provedores)
+        agora = time.monotonic()
+        return any(self.disponivel(p, nivel, 1500) != float("inf") and p._pausa_ate - agora < 600
+                   for p in self.provedores if nivel in p.niveis)
+
     def resumo(self) -> str:
         linhas = []
         for p in self.provedores:
@@ -145,6 +153,12 @@ class Roteador:
             except httpx.HTTPStatusError as e:
                 cod = e.response.status_code
                 p._pausa_ate = time.monotonic() + (60 if cod == 429 else 20)
+                txt = e.response.text.lower()
+                if cod == 429 and any(k in txt for k in ("per day", "perday", "daily", "rpd", "tokens per day")):
+                    # a cota do DIA acabou de verdade (o contador local pode estar atrás): marca como esgotado
+                    self.uso["req"][p.nome] = max(self.uso["req"].get(p.nome, 0), p.rpd)
+                    self._salvar_uso()
+                    print(f"[LLM] {p.nome}: cota do dia esgotada (informado pelo provedor)", flush=True)
                 if cod in (400, 401, 403, 404):
                     # chave inválida ou modelo inexistente: desliga este provedor por 1 hora e avisa
                     p._pausa_ate = time.monotonic() + 3600
@@ -208,6 +222,8 @@ def de_config(cfg: dict, pasta_dados: Path) -> Roteador:
             continue
         chaves = [os.environ.get(c["chave_env"])] + [os.environ.get(f"{c['chave_env']}_{i}") for i in range(2, 10)]
         chaves = [k.strip() for k in chaves if k and k.strip()]
+        if c.get("uma_conta"):  # várias chaves da MESMA conta dividem a cota: usa só a primeira
+            chaves = chaves[:1]
         for i, k in enumerate(chaves, 1):
             provs.append(Provedor(nome=nome if i == 1 else f"{nome}_{i}", url=c["url"], chave_env=c["chave_env"],
                                   modelo=c["modelo"], rpm=c.get("rpm", 10), rpd=c.get("rpd", 1000),

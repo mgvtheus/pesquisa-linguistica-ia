@@ -193,7 +193,7 @@ async function atualizar() {
     const cd = el('div', null, 'card'); cd.appendChild(el('h3', 'Desafios de comunicação'));
     cd.appendChild(tabela(['hora', 'civ', 'quem precisa', 'quem tem', 'o quê', 'situação'],
       x.desafios.map(d => [new Date(d.t * 1000).toLocaleTimeString(), d.civ, d.quem_precisa, d.quem_tem, d.quantidade + ' ' + d.item,
-        td(d.cumprido < 0 ? 'cancelado (alguém saiu)' : ['pendente', 'cumprido', 'cumprido (quantidade exata)'][d.cumprido] || '', d.cumprido > 0 ? 'ok' : 'mut')])));
+        td(d.cumprido == -2 ? 'expirou' : d.cumprido < 0 ? 'cancelado (alguém saiu)' : ['pendente', 'cumprido', 'cumprido (quantidade exata)'][d.cumprido] || '', d.cumprido > 0 ? 'ok' : 'mut')])));
     if (!x.desafios.length) cd.appendChild(el('p', 'Nenhum desafio ainda.', 'mut'));
     sec.appendChild(cd);
     const m = await (await fetch('/api/metricas')).json();

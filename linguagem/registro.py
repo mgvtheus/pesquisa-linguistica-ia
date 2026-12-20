@@ -77,6 +77,10 @@ class Registro:
                   "confianca=excluded.confianca, atualizado=excluded.atualizado",
                   agente, forma, significado, confianca, time.time())
 
+    def lexico_confianca(self, agente, forma):
+        r = self.db.execute("SELECT confianca FROM lexico WHERE agente=? AND forma=?", (agente, forma)).fetchone()
+        return r[0] if r else None
+
     def lexico(self, agente) -> list[dict]:
         cur = self.db.execute("SELECT forma,significado,confianca FROM lexico WHERE agente=? ORDER BY confianca DESC",
                               (agente,))

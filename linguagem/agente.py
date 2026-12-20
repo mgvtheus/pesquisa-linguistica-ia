@@ -79,7 +79,7 @@ LANGUAGE RULES (the core of your existence):
 - The ONLY way to talk is to produce SOUNDS, written in the International Phonetic Alphabet (IPA). Any sound a human mouth can make is allowed: clicks, tones, trills, ejectives, anything.
 - NEVER speak words or sentences of existing languages, and never encode English (or any language) into IPA. Invent your own sounds.
 - Nobody understands your sounds at first, and you do not understand theirs. Meaning must be BUILT together through shared context: point at things, give items, gesture, repeat a sound while showing something, and watch what others do after hearing a sound.
-- Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong; update them with evidence. Prefer reusing sounds you have used before for the same thing: consistency is how others learn.
+{regra_lexico}Prefer reusing sounds you have used before for the same thing: consistency is how others learn.
 - Short utterances (1 to 4 words) are easier for others to learn. Once some sounds are shared, COMBINE them to say new things (e.g. "danger + tree" or "give + wood").
 - Pointing while speaking ("point_at") is free and is the best way to teach a word. Do not waste whole turns only pointing: use your action to live (gather, build, eat, make tools, explore).
 
@@ -91,7 +91,7 @@ WHAT YOU KNOW ABOUT THE WORLD (only the basics, like anyone born here):
   Others may know things you don't: teaching each other matters, and that needs communication.
 
 LIFE:
-- You live with your group ({grupo}). Survive, get food, shelter, tools, and cooperate. Other groups may exist far away.
+- You live with your group ({grupo}). Stay within hearing distance (about 24 blocks) of them: far away, nobody hears you. Survive, get food, shelter, tools, and cooperate. Other groups may exist far away.
 - You are curious, social and you want to be understood.
 
 {acoes}
@@ -102,8 +102,19 @@ Answer ONLY with a JSON object:
  "say_intent": "what you mean by it, in English (private, for your own memory)",
  "point_at": "name of a player, mob or block you point at WHILE speaking (free, does not use your action), or empty",
  "action": {{...one action...}},
- "lexicon": [{{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}}],
- "remember": "one short sentence worth remembering, or empty"}}"""
+{json_lexico} "remember": "one short sentence worth remembering, or empty"}}"""
+
+
+REGRA_LEXICO = ("- Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong. "
+                "The number next to each entry is EVIDENCE measured by the world from how listeners reacted "
+                "(you do not set it): low means others did not understand that sound. Drop or change sounds that fail. ")
+JSON_LEXICO = ' "lexicon": [{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess"}],\n'
+
+
+def _direcao(dx: float, dz: float) -> str:
+    import math
+    ang = (math.degrees(math.atan2(dx, -dz)) + 360) % 360  # 0 = norte (-z), 90 = leste (+x)
+    return ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][int((ang + 22.5) // 45) % 8]
 
 
 @dataclass
@@ -188,7 +199,7 @@ class Agente:
         ouvidos = "\n".join(f"- {int(agora - t)}s ago, {de} ({d}m away): /{tx}/" + (f" while pointing at {ap}" if ap else "")
                              for t, de, tx, d, ap in self.ouvidos) or "- (silence)"
         lex = [] if self.mundo.controle else self.mundo.registro.lexico(self.nome)[:40]
-        lex_txt = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty: you know no sounds yet)"
+        lex_txt = "\n".join(f"- /{l['forma']}/ = {l['significado']} (evidence {l['confianca']:.2f})" for l in lex) or "- (empty: you know no sounds yet)"
         lex_bloco = "" if self.mundo.controle else f"YOUR PRIVATE LEXICON (guesses):\n{lex_txt}\n\n"
         extra = ""
         if self.novato:
@@ -196,6 +207,10 @@ class Agente:
                       "Learn their sounds by listening and watching what they do and point at, and use them.\n")
         if self.desafio:
             extra += f"\nYOUR CURRENT NEED: {self.desafio['texto']}\n"
+        retorno = self.mundo.evidencia.resumo(self.nome)
+        if retorno:
+            extra += f"\nWHAT LISTENERS DID AFTER YOUR RECENT SOUNDS (judge if you were understood):\n{retorno}\n"
+        extra += self._grupo_txt(est)
         percep = self._descrever(est)
         memorias = "\n".join(self.recuperar(percep + " " + ouvidos)) or "- (none)"
         rej = ""
@@ -214,11 +229,9 @@ class Agente:
         usuario = (f"NOW:\n{percep}\n{extra}\nTHINGS YOU KNOW HOW TO MAKE: {saber}\n\nSOUNDS YOU HEARD RECENTLY:\n{ouvidos}\n\n"
                    f"{lex_bloco}RELEVANT MEMORIES:\n{memorias}\n\n"
                    f"Last action: {self.ultima_acao} -> {self.ultimo_resultado}{escrita_txt}\n{rej}\nWhat do you do now?")
-        sistema = SISTEMA.format(nome=self.nome, grupo=", ".join(self.mundo.grupo(self.civ)), acoes=acoes)
-        if self.mundo.controle:  # condição controle: sem léxico privado estruturado
-            sistema = sistema.replace("- Keep a private lexicon of what you THINK sounds mean (yours and others'). Guesses can be wrong; update them with evidence. ", "- ")
-            sistema = sistema.replace(' "lexicon": [{{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}}],\n', "")
-            sistema = sistema.replace(' "lexicon": [{"form": "IPA form (or written form like G3 G7)", "meaning": "your current guess", "confidence": 0.0-1.0}],\n', "")
+        ctl = self.mundo.controle  # condição controle: sem léxico privado estruturado
+        sistema = SISTEMA.format(nome=self.nome, grupo=", ".join(self.mundo.grupo(self.civ)), acoes=acoes,
+                                 regra_lexico="- " if ctl else REGRA_LEXICO, json_lexico="" if ctl else JSON_LEXICO)
         msgs = [{"role": "system", "content": sistema},
                 {"role": "user", "content": usuario}]
         texto, prov = await self.mundo.llm.completar(msgs, nivel="rapida", max_tokens=700)
@@ -239,16 +252,20 @@ class Agente:
             self.rejeicoes.append(f"/{v.texto}/ ({motivo}{': ' + ''.join(v.invalidos) if v.invalidos else ''})")
             return False
         self.rejeicoes.clear()
+        self.mundo.evidencia.falou(self.nome, v.texto, intencao)
         await self.mundo.ponte.acao(self.nome, {"tipo": "falar", "texto": v.texto})
         self.lembrar(f"I said /{v.texto}/ meaning '{intencao}'", 4, "falei")
         return True
 
     async def turno(self):
+        inicio = time.time()
         est = await self.mundo.ponte.estado(self.nome)
+        self.ultima_pos = est.get("posicao")
         try:
             d = await self.decidir(est)
         except SemCota as e:
             self.mundo.log(f"[{self.nome}] sem cota de LLM: {e}")
+            self.mundo.sem_cota()
             await asyncio.sleep(30)
             return
         except (ValueError, json.JSONDecodeError) as e:
@@ -261,7 +278,7 @@ class Agente:
                 escrita_ok = re.fullmatch(r"(G\d+|_)( (G\d+|_))*", forma or "")
                 if forma and (escrita_ok or ipa.validar(forma).valido):
                     self.mundo.registro.lexico_atualizar(self.nome, forma, str(item.get("meaning", ""))[:200],
-                                                         float(item.get("confidence", 0.3)))
+                                                         self.mundo.evidencia.confianca_para(self.nome, forma))
             except (KeyError, TypeError, ValueError):
                 pass
         if d.get("remember"):
@@ -283,6 +300,11 @@ class Agente:
         self.mundo.log(f"[{self.nome}] pensa: {str(d.get('thought',''))[:140]}" + (f" | diz /{fala}/" if fala else ""))
 
         bruta = d.get("action") or {"type": "wait"}
+        if not isinstance(bruta, dict):
+            bruta = {"type": "wait"}
+        volta = self._volta_ao_grupo(bruta)
+        if volta:
+            bruta = volta
         self.ultima_acao = json.dumps(bruta, ensure_ascii=False)
         try:
             res, ok = await self._executar(bruta, est)
@@ -291,6 +313,10 @@ class Agente:
         acao = traduzir_acao(bruta) if bruta.get("type") in _MAPA else bruta
         self.ultimo_resultado = str(res)[:200]
         self.mundo.registro.acao(self.nome, acao, ok, res)
+        try:
+            self.mundo.evidencia.julgar(self, inicio, bruta, fala)
+        except Exception as e:  # noqa: BLE001
+            self.mundo.log(f"[{self.nome}] erro ao julgar reações: {e}")
         if not ok:
             self.lembrar(f"I tried {self.ultima_acao} but {res}", 2, "falha")
         linhas = [f"### {time.strftime('%H:%M:%S')} · turno {self.turnos + 1}",
@@ -304,14 +330,55 @@ class Agente:
         linhas.append(f"- **Fez:** {self.ultima_acao} → {'ok' if ok else 'falhou'}: {self.ultimo_resultado}")
         lx = [] if self.mundo.controle else (d.get("lexicon") or [])
         if lx:
-            linhas.append("- **Léxico:** " + "; ".join(f"/{i.get('form')}/ = {i.get('meaning')} ({i.get('confidence')})" for i in lx[:6] if isinstance(i, dict)))
+            reg = self.mundo.registro
+            linhas.append("- **Léxico (evidência calculada pelo mundo):** " + "; ".join(
+                f"/{i.get('form')}/ = {i.get('meaning')} ({reg.lexico_confianca(self.nome, ipa.normalizar(str(i.get('form', '')))) or 0:.2f})"
+                for i in lx[:6] if isinstance(i, dict)))
         if d.get("remember"):
             linhas.append(f"- **Guardou na memória:** {d['remember']}")
         self.diario("\n".join(linhas))
 
+    def _grupo_pos(self) -> list[tuple[str, dict]]:
+        return [(n, self.mundo.agentes[n].ultima_pos) for n in self.mundo.grupo(self.civ)
+                if n != self.nome and n in self.mundo.agentes and self.mundo.agentes[n].ultima_pos]
+
+    def _dist(self, q: dict) -> float:
+        p = self.ultima_pos or q
+        return ((p["x"] - q["x"]) ** 2 + (p["z"] - q["z"]) ** 2) ** 0.5
+
+    def _grupo_txt(self, est: dict) -> str:
+        outros = self._grupo_pos()
+        if not outros or not self.ultima_pos:
+            return ""
+        p = self.ultima_pos
+        partes = [f"{n} {round(self._dist(q))}m {_direcao(q['x'] - p['x'], q['z'] - p['z'])}" for n, q in outros]
+        perto = min(self._dist(q) for _, q in outros)
+        aviso = (" You are too far from all of them to be heard: go back (go_to one of them)." if perto > self.mundo.raio else "")
+        return f"\nWHERE YOUR GROUP IS (you sense it): {', '.join(partes)}.{aviso}\n"
+
+    def _volta_ao_grupo(self, bruta: dict):
+        """Instinto de bando: muito longe de todos do grupo, explorar/esperar vira voltar para perto deles."""
+        outros = self._grupo_pos()
+        limite = float(self.mundo.cfg.get("distancia_max_grupo", 60) or 0)
+        if not outros or not self.ultima_pos or not limite:
+            return None
+        n, q = min(outros, key=lambda o: self._dist(o[1]))
+        if self._dist(q) > limite and bruta.get("type") in ("explore", "wait", "look", "gesture", None):
+            self.lembrar(f"I felt the urge to return to my group ({n})", 3, "instinto")
+            return {"type": "go_to", "x": q["x"], "y": q["y"], "z": q["z"]}
+        return None
+
     async def _executar(self, bruta: dict, est: dict):
         tipo = bruta.get("type")
         self.ultima_pos = est.get("posicao")
+        if tipo in ("go_to", "follow") and bruta.get("target"):
+            alvo = str(bruta["target"])
+            visiveis = {e["nome"] for e in est.get("entidades", [])}
+            outro = self.mundo.agentes.get(alvo)
+            if alvo not in visiveis and outro and outro.civ == self.civ and outro.ultima_pos:
+                q = outro.ultima_pos  # membro do grupo fora de vista: vai até onde ele estava
+                bruta = {"type": "go_to", "x": q["x"], "y": q["y"], "z": q["z"]}
+                tipo = "go_to"
         con = self.mundo.conhecimento
         if tipo == "craft":
             item = str(bruta.get("item", ""))
@@ -373,14 +440,14 @@ class Agente:
             return
         lex = [] if self.mundo.controle else self.mundo.registro.lexico(self.nome)[:60]
         txt = "\n".join(f"- {m['texto']}" for m in mems[-60:])
-        lx = "\n".join(f"- /{l['forma']}/ = {l['significado']} ({l['confianca']:.1f})" for l in lex) or "- (empty)"
+        lx = "\n".join(f"- /{l['forma']}/ = {l['significado']} (evidence {l['confianca']:.2f})" for l in lex) or "- (empty)"
         msgs = [{"role": "system", "content": f"You are {self.nome}, a being with no inherited language, building one with your group through shared context. Think in English (private)."},
                 {"role": "user", "content": f"Your recent memories:\n{txt}\n\nYour lexicon (guesses):\n{lx}\n\n"
                  "Reflect. Which sounds (or written symbols) seem to really mean something, given how others reacted? "
-                 "Which guesses were wrong? What patterns are emerging (word order, repeated parts, plural, questions)? "
+                 "The evidence numbers come from how listeners actually reacted. Which guesses were wrong? What patterns are emerging (word order, repeated parts, plural, questions)? "
                  "What should you try next to be better understood? Answer ONLY JSON: "
                  '{"insights": ["3 to 5 short high-level conclusions"], '
-                 '"lexicon": [{"form": "...", "meaning": "...", "confidence": 0.0-1.0}], "plan": "one sentence"}'}]
+                 '"lexicon": [{"form": "...", "meaning": "..."}], "plan": "one sentence"}'}]
         texto, prov = await self.mundo.llm.completar(msgs, nivel="profunda", max_tokens=900, temperatura=0.7)
         self.mundo.registro.decisao(self.nome, prov, "reflexao", texto)
         d = extrair_json(texto)
@@ -393,7 +460,7 @@ class Agente:
                 forma = ipa.normalizar(str(item["form"]))
                 if forma:
                     self.mundo.registro.lexico_atualizar(self.nome, forma, str(item.get("meaning", ""))[:200],
-                                                         float(item.get("confidence", 0.3)))
+                                                         self.mundo.evidencia.confianca_para(self.nome, forma))
             except (KeyError, TypeError, ValueError):
                 pass
         self.mundo.log(f"[{self.nome}] refletiu: {'; '.join(map(str, (d.get('insights') or [])[:2]))[:160]}")
@@ -415,6 +482,7 @@ class Agente:
                     await self.refletir()
             except SemCota as e:
                 self.mundo.log(f"[{self.nome}] sem cota de LLM: {e}")
+                self.mundo.sem_cota()
                 await asyncio.sleep(60)
             except Exception as e:  # noqa: BLE001
                 self.mundo.log(f"[{self.nome}] erro no turno: {e}")

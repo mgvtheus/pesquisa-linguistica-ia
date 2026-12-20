@@ -12,6 +12,7 @@ from . import filtro, ipa
 from .agente import Agente
 from .conhecimento import Conhecimento
 from .escrita import Escrita
+from .evidencia import Evidencia
 from .experimento import Desafios, Experimento
 from .llm import de_config
 from .ponte import Ponte
@@ -62,6 +63,8 @@ class Mundo:
         self.civs: dict[str, dict] = {c["nome"]: c for c in cfg["civilizacoes"]}
         self.experimento = Experimento(self)
         self.desafios = Desafios(self)
+        self.evidencia = Evidencia(self)
+        self.pausado_por_cota = False
         self._membros_iniciais()
 
     # ---------- membros (mudam com as gerações) ----------
@@ -185,12 +188,16 @@ class Mundo:
         tag = f"civ_{civ['nome']}"
         for n in nomes:
             self.comando(f"tag {n} add {tag}")
+        if not nomes:
+            return
+        # acha terra firme para o PRIMEIRO e junta todo o grupo nele (nascem e renascem no mesmo lugar)
         for raio in (12, 32, 64, 128, 256):
-            r = self.comando(f"spreadplayers {x} {z} 2 {raio} false @a[tag={tag}]")
+            r = self.comando(f"spreadplayers {x} {z} 1 {raio} false {nomes[0]}")
             if r.lower().startswith("spread"):
                 break
-        for n in nomes:
-            self.comando(f"execute as {n} at @s run spawnpoint @s ~ ~ ~")
+        for n in nomes[1:]:
+            self.comando(f"tp {n} {nomes[0]}")
+        self.comando(f"execute at {nomes[0]} run spawnpoint @a[tag={tag}] ~ ~ ~")
 
     def liberar_escrita(self, valor: bool = True):
         self.escrita_liberada = valor
@@ -265,7 +272,9 @@ class Mundo:
             # Sons fora do IPA (ex.: português digitado) não existem neste mundo.
             if percebido and perto:
                 g = self.gestos.get(de)
-                ag.ouvir(de, v.texto, dist, g[1] if g and time.time() - g[0] < 6 else None)
+                apont = g[1] if g and time.time() - g[0] < 6 else None
+                ag.ouvir(de, v.texto, dist, apont)
+                self.evidencia.ouviu(ag.nome, de, v.texto, apont)
         elif ag and tipo == "perigo":
             ag.lembrar(f"Danger: a {ev.get('mob')} came close ({ev.get('distancia')}m)", 6, "evento")
             ag.acordar.set()
@@ -279,6 +288,27 @@ class Mundo:
                 ag.acordar.set()
             else:
                 self.log(f"[{ag.nome}] {tipo}: {ev}")
+
+    def sem_cota(self):
+        """Todas as cotas gratuitas acabaram: pausa o mundo (para não morrerem parados) até a cota voltar."""
+        if self.pausado_por_cota or self.llm.tem_cota("rapida"):
+            return
+        self.pausado_por_cota = True
+        self.pausar()
+        self.registro.evento("mundo", "sem_cota", {})
+        self.log("⏸  sem cota de IA: mundo pausado até a cota voltar")
+        if self.operador:
+            self.comando('tellraw ' + self.operador + ' ' + json.dumps(
+                {"text": "(cota de IA acabou: mundo pausado até ela voltar)", "color": "gray", "italic": True}, ensure_ascii=False))
+
+    async def _vigia_cota(self):
+        while not self.encerrar.is_set():
+            await asyncio.sleep(300)
+            if self.pausado_por_cota and self.llm.tem_cota("rapida"):
+                self.pausado_por_cota = False
+                if self.cfg.get("retomar_quando_cota_voltar", True):
+                    self.log("▶  a cota de IA voltou: continuando")
+                    self.continuar()
 
     def dificuldade(self, nivel: str):
         if nivel in ("peaceful", "easy", "normal", "hard"):
@@ -360,6 +390,7 @@ class Mundo:
         await self.iniciar()
         self.dificuldade(self.dificuldade_atual)
         asyncio.create_task(self._vigia_noite())
+        asyncio.create_task(self._vigia_cota())
         self.log(f"condição: {self.condicao} · semente {self.semente} · dados em {self.dados}")
         self.log("LLM:\n" + self.llm.resumo())
         self._tarefas = [asyncio.create_task(a.viver()) for a in self.agentes.values()]

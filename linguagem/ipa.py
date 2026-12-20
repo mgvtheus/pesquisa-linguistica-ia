@@ -45,7 +45,7 @@ class ResultadoIPA:
 def normalizar(texto: str) -> str:
     """Remove barras/colchetes de transcrição e espaços extras; NFC."""
     t = unicodedata.normalize("NFC", texto.strip())
-    for ch in "/[]":
+    for ch in "/[]\u0361\u035c":  # barras de transcrição e laços (t͡ʃ = tʃ: o mesmo som, uma só grafia)
         t = t.replace(ch, "")
     return " ".join(t.split())
 

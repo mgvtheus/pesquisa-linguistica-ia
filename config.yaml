@@ -21,7 +21,7 @@ reflexao_a_cada_turnos: 12   # a cada N decisões, o agente reflete (chamada "pr
 escrita_liberada: false      # libere pelo painel quando houver vocabulário falado estável
 # pasta_resourcepacks: ""    # opcional; por padrão usa %APPDATA%\.minecraft\resourcepacks
 
-dificuldade: easy       # peaceful (sem monstros), easy, normal. Também muda no painel ou com !pacifico / !facil no chat
+dificuldade: peaceful   # peaceful (sem monstros), easy, normal. Pacífico no começo: morrer apaga o inventário e corta as conversas. Também muda no painel ou com !pacifico / !facil no chat
 pular_noites: false     # true: a noite vira dia logo que começa (também no painel ou com !noites)
 semente: 42   # sorteios (conhecimentos extras, descobertas) reprodutíveis
 
@@ -33,6 +33,9 @@ teste_compreensao_minutos: 10   # a cada N min: um agente ouve uma palavra de ou
 desafios:                # necessidades que obrigam a pedir algo com QUANTIDADE a outro membro do grupo
   ativo: true
   a_cada_minutos: 15
+  prazo_minutos: 20      # depois disso o desafio expira e libera o próximo
+distancia_max_grupo: 60  # blocos: mais longe que isso de todos do grupo, o agente volta (instinto de bando)
+retomar_quando_cota_voltar: true   # sem cota de IA o mundo pausa sozinho; volta quando a cota renovar
 geracoes:                # o mais velho de cada civilização sai e entra um novato que só sabe o básico
   ativo: false           # ligue para rodadas longas (várias horas)
   a_cada_minutos: 60
@@ -65,6 +68,7 @@ provedores:
   groq_rapido:
     url: https://api.groq.com/openai/v1/chat/completions
     chave_env: GROQ_API_KEY
+    uma_conta: true      # chaves da mesma conta dividem a cota: usa só uma
     modelo: openai/gpt-oss-20b
     niveis: [rapida]
     rpm: 9
@@ -78,16 +82,17 @@ provedores:
     modelo: gemini-flash-lite-latest   # se der erro, rode `python -m linguagem modelos` e troque pelo nome listado
     niveis: [rapida]
     rpm: 10
-    rpd: 900
+    rpd: 480        # limite real visto em dez/2026: ~500 por dia
   gemini:
     url: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
     chave_env: GEMINI_API_KEY
     modelo: gemini-flash-latest
-    rpm: 10
-    rpd: 900
+    rpm: 5
+    rpd: 18         # limite real visto em dez/2026: ~20 por dia no modelo maior
   groq:   # plano gratuito (dez/2026): 10 req/min, 100 req/dia, 8 mil tokens/min, 200 mil tokens/dia POR CONTA
     url: https://api.groq.com/openai/v1/chat/completions
-    chave_env: GROQ_API_KEY     # mais chaves: GROQ_API_KEY_2, GROQ_API_KEY_3...
+    chave_env: GROQ_API_KEY     # mais chaves: GROQ_API_KEY_2, GROQ_API_KEY_3... (só se forem de CONTAS diferentes)
+    uma_conta: true             # tire esta linha se suas chaves forem de contas diferentes
     modelo: openai/gpt-oss-120b
     rpm: 9
     rpd: 95
@@ -95,6 +100,7 @@ provedores:
     tpd: 190000
     extra: {reasoning_effort: low}   # gasta menos tokens "pensando"
   mistral:
+    ativo: false    # dez/2026: a API passou a recusar contas sem assinatura
     url: https://api.mistral.ai/v1/chat/completions
     chave_env: MISTRAL_API_KEY
     modelo: mistral-small-latest

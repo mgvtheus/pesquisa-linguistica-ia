@@ -13,7 +13,7 @@ from pathlib import Path
 from . import filtro, ipa
 
 TABELAS = ["execucoes", "enunciados", "ouvidos", "decisoes", "acoes", "eventos", "lexico", "memorias", "glifos", "conhecimento",
-           "compreensao", "membros", "desafios", "diario_campo"]
+           "compreensao", "membros", "desafios", "diario_campo", "reacoes"]
 
 
 def _palavras_sig(s: str) -> set[str]:
@@ -122,6 +122,13 @@ def resumo_rodada(db, civs: dict[str, list[str]]) -> dict:
         compart[civ] = {"palavras_frequentes": len(freq), "usadas_por_2_ou_mais": len(comuns),
                         "taxa": round(len(comuns) / len(freq), 3) if freq else None}
     out["vocabulario_compartilhado"] = compart
+    # 3b. reação compatível de quem ouviu (deu o item, foi até, agiu no apontado, repetiu o som)
+    reac = {}
+    for civ in civs:
+        r = _q(db, "SELECT COUNT(*), SUM(reagiu) FROM reacoes WHERE civ=?", (civ,))
+        n, ok = r[0] if r else (0, 0)
+        reac[civ] = {"falas_ouvidas": n or 0, "reacoes_compativeis": ok or 0, "taxa": round((ok or 0) / n, 3) if n else None}
+    out["reacoes"] = reac
     # 4. desafios de comunicação
     d = _q(db, "SELECT COUNT(*), SUM(cumprido>0), SUM(cumprido=2) FROM desafios")
     n, c, e = d[0] if d else (0, 0, 0)
@@ -160,6 +167,8 @@ def comparar(pasta_dados: Path) -> tuple[Path, list[dict]]:
             "compreensao_outra_civ": m["compreensao"]["outra_civ"]["taxa"], "testes_outra_civ": m["compreensao"]["outra_civ"]["testes"],
             "taxa_lingua_existente": m["lingua_existente"]["taxa"],
             "vocabulario_compartilhado": round(sum(vc) / len(vc), 3) if vc else None,
+            "reacao_compativel": (lambda v: round(sum(v) / len(v), 3) if v else None)(
+                [x["taxa"] for x in m["reacoes"].values() if x["taxa"] is not None]),
             "desafios": m["desafios"]["criados"], "desafios_cumpridos": m["desafios"]["cumpridos"],
             "desafios_exatos": m["desafios"]["quantidade_exata"], "descobertas": m["descobertas"],
             "aprendizados_sociais": m["aprendizados_sociais"], "geracoes": m["geracoes"], "novatos": m["novatos"], "mortes": m["mortes"]})

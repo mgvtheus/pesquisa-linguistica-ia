@@ -167,11 +167,23 @@ class Desafios:
         while not self.m.encerrar.is_set():
             await asyncio.sleep(minutos * 60)
             await self.m.nao_pausado.wait()
+            self.expirar(float(d.get("prazo_minutos", 20) or 0))
             for civ in self.m.civs:
                 try:
                     self.criar(civ)
                 except Exception as e:  # noqa: BLE001
                     self.m.log(f"[desafios] erro: {e}")
+
+    def expirar(self, prazo_min: float):
+        """Desafio não cumprido no prazo é encerrado (cumprido=-2), para não travar os próximos."""
+        if not prazo_min:
+            return
+        for ag in self.m.agentes.values():
+            if ag.desafio and time.time() - ag.desafio.get("t", time.time()) > prazo_min * 60:
+                self.m.registro.db.execute("UPDATE desafios SET cumprido=-2, t_fim=? WHERE id=?", (time.time(), ag.desafio["id"]))
+                self.m.registro.db.commit()
+                ag.diario(f"### {time.strftime('%H:%M:%S')} · desafio expirou sem ser cumprido ({ag.desafio['qtd']} {ag.desafio['item']})")
+                ag.desafio = None
 
     def criar(self, civ: str):
         membros = [n for n in self.m.grupo(civ) if n in self.m.agentes and not self.m.agentes[n].desafio]
@@ -188,7 +200,7 @@ class Desafios:
             "INSERT INTO desafios (t,civ,quem_precisa,quem_tem,item,quantidade,texto) VALUES (?,?,?,?,?,?,?)",
             (time.time(), civ, precisa, tem, item, qtd, texto))
         self.m.registro.db.commit()
-        self.m.agentes[precisa].desafio = {"id": cur.lastrowid, "item": item, "qtd": qtd, "de": tem, "texto": texto}
+        self.m.agentes[precisa].desafio = {"id": cur.lastrowid, "item": item, "qtd": qtd, "de": tem, "texto": texto, "t": time.time()}
         self.m.agentes[tem].lembrar(f"I suddenly have {qtd} {item}.", 6, "evento")
         self.m.log(f"[desafio] {precisa} precisa de {qtd} {item} de {tem}")
 
